@@ -30,7 +30,7 @@ NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "14"))
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
-MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
+MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "2"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 
 # Kazde zdarzenie (noga / singiel) musi miec min. 1.30
