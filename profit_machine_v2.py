@@ -1,4 +1,5 @@
 code = '''import os
+import sys
 import json
 import time as pytime
 import logging
@@ -9,7 +10,20 @@ from typing import List, Dict, Any, Tuple, Set, Optional
 from zoneinfo import ZoneInfo
 import requests
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+# Natychmiastowe wypisywanie logow (bez buforowania na Railway)
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+        sys.stderr.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    stream=sys.stdout,
+    force=True,
+)
 logger = logging.getLogger("BETCLIC_AKO_ENGINE")
 
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "2081d60fe601ccfb402ae3f893c006a9").strip()
@@ -17,7 +31,6 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
-START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes", "on")
 
 DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "7"))
 DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
@@ -33,7 +46,6 @@ UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "2"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 
-# Kazde zdarzenie (noga / singiel) musi miec min. 1.30
 LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.30"))
 LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.15"))
 
@@ -79,7 +91,7 @@ def load_used_events(sess_key: str) -> Set[str]:
         if isinstance(data, dict) and data.get("session") == sess_key and isinstance(data.get("used_ids"), list):
             return {str(x) for x in data["used_ids"] if x}
     except Exception as exc:
-        logger.warning("Błąd odczytu stanu sesji: %s", exc)
+        logger.warning("Blad odczytu stanu sesji: %s", exc)
     return set()
 
 
@@ -93,7 +105,7 @@ def save_used_events(sess_key: str, used_ids: Set[str]) -> None:
             json.dump({"session": sess_key, "used_ids": sorted(used_ids)}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, STATE_FILE)
     except Exception as exc:
-        logger.warning("Błąd zapisu stanu sesji: %s", exc)
+        logger.warning("Blad zapisu stanu sesji: %s", exc)
 
 
 def parse_dt(raw: Any) -> Optional[datetime]:
@@ -109,15 +121,19 @@ def parse_dt(raw: Any) -> Optional[datetime]:
 
 
 def fetch_sports() -> List[Dict[str, Any]]:
+    logger.info("Pobieram liste aktywnych sportow...")
     try:
-        r = requests.get(f"{BASE_URL}/sports", params={"apiKey": ODDS_API_KEY, "all": "false"}, timeout=25)
+        r = requests.get(f"{BASE_URL}/sports", params={"apiKey": ODDS_API_KEY, "all": "false"}, timeout=20)
+        logger.info("Lista sportow: status=%s, remaining=%s", r.status_code, r.headers.get("x-requests-remaining", "?"))
         if r.status_code != 200:
-            logger.warning("Błąd pobierania listy sportów: status=%s", r.status_code)
+            logger.warning("Blad pobierania listy sportow: status=%s body=%s", r.status_code, r.text[:200])
             return []
         data = r.json()
-        return [s for s in data if isinstance(s, dict) and is_allowed_sport(s)] if isinstance(data, list) else []
+        allowed = [s for s in data if isinstance(s, dict) and is_allowed_sport(s)] if isinstance(data, list) else []
+        logger.info("Dozwolonych aktywnych sportow: %s", len(allowed))
+        return allowed
     except Exception as exc:
-        logger.warning("Wyjątek listy sportów: %s", exc)
+        logger.warning("Wyjatek listy sportow: %s", exc)
         return []
 
 
@@ -131,14 +147,15 @@ def fetch_odds(sport_key: str) -> List[Dict[str, Any]]:
                 "markets": "h2h",
                 "oddsFormat": "decimal",
             },
-            timeout=25,
+            timeout=20,
         )
         if r.status_code != 200:
+            logger.debug("Kursy %s: status=%s", sport_key, r.status_code)
             return []
         data = r.json()
         return data if isinstance(data, list) else []
     except Exception as exc:
-        logger.warning("Błąd kursów %s: %s", sport_key, exc)
+        logger.warning("Blad kursow %s: %s", sport_key, exc)
         return []
 
 
@@ -385,16 +402,16 @@ def clean_txt(val: Any) -> str:
 
 
 def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    base_title = "SESJA DZIEŃ (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
-    title = f"TEST — {base_title}" if test_run else base_title
+    base_title = "SESJA DZIEN (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
+    title = f"TEST - {base_title}" if test_run else base_title
     head = (
-        f"🔥💎 *{title} — BETCLIC AKO & VALUE*\\n"
-        f"🕒 Okno: `{start_dt.strftime(\x27%d.%m %H:%M\x27)}` – `{end_dt.strftime(\x27%d.%m %H:%M\x27)}`\\n"
-        f"🎯 Każde zdarzenie `{LEG_MIN_ODDS:.2f}+` | Głównie *AKO2 / AKO3* | `1j = {UNIT_PLN} PLN` (`1j–4j`)\\n"
-        f"━━━━━━━━━━━━━━━━━━━━"
+        f"*{title} - BETCLIC AKO & VALUE*\\n"
+        f"Okno: `{start_dt.strftime(\x27%d.%m %H:%M\x27)}` - `{end_dt.strftime(\x27%d.%m %H:%M\x27)}`\\n"
+        f"Kazde zdarzenie `{LEG_MIN_ODDS:.2f}+` | Glownie *AKO2 / AKO3* | `1j = {UNIT_PLN} PLN` (`1j-4j`)\\n"
+        f"--------------------"
     )
     if not coupons:
-        return f"{head}\\n🛑 *PASS* — za mało jakościowych pozycji `{LEG_MIN_ODDS:.2f}+` pod prog min. `{MIN_COUPONS_PER_SESSION}` kuponow."
+        return f"{head}\\nPASS - za malo jakosciowych pozycji `{LEG_MIN_ODDS:.2f}+` pod prog min. `{MIN_COUPONS_PER_SESSION}` kuponow."
 
     ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
     sng_cnt = len(coupons) - ako_cnt
@@ -407,24 +424,25 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
         ]
         for leg in c["legs"]:
             lines.append(
-                f"• *{clean_txt(leg[\x27sport_label\x27])}* — `{leg[\x27commence\x27].strftime(\x27%d.%m %H:%M\x27)}`\\n"
+                f"- *{clean_txt(leg[\x27sport_label\x27])}* - `{leg[\x27commence\x27].strftime(\x27%d.%m %H:%M\x27)}`\\n"
                 f"  `{clean_txt(leg[\x27home\x27])} vs {clean_txt(leg[\x27away\x27])}`\\n"
-                f"  Typ: *{clean_txt(leg[\x27selection\x27])}* @ *{leg[\x27odds\x27]:.2f}* (śr. `{leg[\x27avg_odds\x27]:.2f}`, {clean_txt(leg[\x27bookmaker\x27])})"
+                f"  Typ: *{clean_txt(leg[\x27selection\x27])}* @ *{leg[\x27odds\x27]:.2f}* (sr. `{leg[\x27avg_odds\x27]:.2f}`, {clean_txt(leg[\x27bookmaker\x27])})"
             )
         parts.append("\\n".join(lines))
 
     total_u = sum(c["units"] for c in coupons)
     total_pln = sum(c["stake_pln"] for c in coupons)
     parts.append(
-        f"━━━━━━━━━━━━━━━━━━━━\\n"
-        f"📊 Kuponów: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGLE*) | "
-        f"💰 Suma: *{total_u}j ({total_pln} PLN)*"
+        f"--------------------\\n"
+        f"Kuponow: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGLE*) | "
+        f"Suma: *{total_u}j ({total_pln} PLN)*"
     )
     return "\\n\\n".join(parts)
 
 
 def send_tg(text: str) -> None:
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.warning("Brak konfiguracji Telegrama")
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     for idx in range(0, len(text), 3900):
@@ -433,12 +451,15 @@ def send_tg(text: str) -> None:
             r = requests.post(
                 url,
                 json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "parse_mode": "Markdown", "disable_web_page_preview": True},
-                timeout=25,
+                timeout=20,
             )
             if r.status_code != 200:
-                requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "disable_web_page_preview": True}, timeout=25)
+                r2 = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "disable_web_page_preview": True}, timeout=20)
+                logger.info("Wysylka TG (plain): status=%s", r2.status_code)
+            else:
+                logger.info("Wysylka TG: status=%s", r.status_code)
         except Exception as exc:
-            logger.warning("Błąd wysyłki na Telegram: %s", exc)
+            logger.warning("Blad wysylki na Telegram: %s", exc)
 
 
 def run_session(mode: str, test_run: bool = False) -> None:
@@ -450,27 +471,41 @@ def run_session(mode: str, test_run: bool = False) -> None:
     start_dt = now - timedelta(minutes=15)
     end_dt = now + timedelta(hours=hours_ahead)
 
-    logger.info("Start sesji=%s test=%s okno=%s..%s min_leg=%.2f", mode, test_run, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), LEG_MIN_ODDS)
+    logger.info(
+        "Start sesji=%s test=%s okno=%s..%s min_leg=%.2f",
+        mode, test_run, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), LEG_MIN_ODDS,
+    )
     sports = fetch_sports()
     all_picks: List[Dict[str, Any]] = []
+    cached_odds: Dict[str, List[Dict[str, Any]]] = {}
 
-    for sp in sports:
+    for idx, sp in enumerate(sports, start=1):
         key = str(sp.get("key") or "").strip()
-        if key:
-            all_picks.extend(extract_picks(fetch_odds(key), key, prettify_sport(sp), start_dt, end_dt, blocked, strict=True))
+        if not key:
+            continue
+        ev_list = fetch_odds(key)
+        cached_odds[key] = ev_list
+        all_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, strict=True))
+        if idx % 10 == 0 or idx == len(sports):
+            logger.info("Postep skanu kursow: %s/%s sportow, zebrano %s typow", idx, len(sports), len(all_picks))
 
     if len(all_picks) < MIN_COUPONS_PER_SESSION * 2:
         seen = {(p["event_id"], p["selection"]) for p in all_picks}
         for sp in sports:
             key = str(sp.get("key") or "").strip()
-            if key:
-                for p in extract_picks(fetch_odds(key), key, prettify_sport(sp), start_dt, end_dt, blocked, strict=False):
-                    pair = (p["event_id"], p["selection"])
-                    if pair not in seen:
-                        seen.add(pair)
-                        all_picks.append(p)
+            if not key:
+                continue
+            ev_list = cached_odds.get(key)
+            if ev_list is None:
+                ev_list = fetch_odds(key)
+            for p in extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, strict=False):
+                pair = (p["event_id"], p["selection"])
+                if pair not in seen:
+                    seen.add(pair)
+                    all_picks.append(p)
 
     coupons, used = compose_session_coupons(all_picks, blocked)
+    logger.info("Wygenerowano kuponow: %s", len(coupons))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
         save_used_events(sess_key, blocked | used)
@@ -482,11 +517,10 @@ def resolve_mode(now_dt: datetime) -> str:
 
 def main() -> None:
     logger.info("Start silnika BETCLIC AKO ENGINE (%s)", TZ)
-    # Natychmiastowy skan testowy przy uruchomieniu
     try:
         run_session(resolve_mode(datetime.now(TZ)), test_run=True)
     except Exception as exc:
-        logger.exception("Błąd przy skanie testowym na start: %s", exc)
+        logger.exception("Blad przy skanie testowym na start: %s", exc)
 
     schedule_map = {
         (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
@@ -506,7 +540,7 @@ def main() -> None:
                 fired.add(slot)
                 run_session(schedule_map[slot], test_run=False)
         except Exception as exc:
-            logger.exception("Błąd w pętli harmonogramu: %s", exc)
+            logger.exception("Blad w petli harmonogramu: %s", exc)
         pytime.sleep(20)
 
 
@@ -514,8 +548,8 @@ if __name__ == "__main__":
     main()
 '''
 
-with open("ako_engine_test_now.py", "w", encoding="utf-8") as f:
+with open("ako_engine_ready.py", "w", encoding="utf-8") as f:
     f.write(code)
 
-compile(code, "ako_engine_test_now.py", "exec")
-print("OK")
+compile(code, "ako_engine_ready.py", "exec")
+print("READY_OK")
