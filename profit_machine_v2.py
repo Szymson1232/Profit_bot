@@ -26,12 +26,15 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", DEFAULT_TG_CHAT).strip()
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes", "on")
+SEND_PASS_MESSAGES = os.getenv("SEND_PASS_MESSAGES", "false").strip().lower() in ("1", "true", "yes", "on")
 
 DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "7"))
 DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
+# Domyslnie scisle okno od 04:30 do 20:00 w dniu 30/11/2026 (Europe/Warsaw).
+# Mozna nadpisac zmiennymi srodowiskowymi WINDOW_START_ISO / WINDOW_END_ISO.
 DEFAULT_WINDOW_START = "2026-11-30T04:30:00+01:00"
 DEFAULT_WINDOW_END = "2026-11-30T20:00:00+01:00"
 STRICT_FIXED_WINDOW = os.getenv("STRICT_FIXED_WINDOW", "true").strip().lower() in ("1", "true", "yes", "on")
@@ -39,24 +42,24 @@ STRICT_FIXED_WINDOW = os.getenv("STRICT_FIXED_WINDOW", "true").strip().lower() i
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 
-MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
+MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "2"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = 1
 
 LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.20"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.45"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.60"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.50"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "6.20"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.95"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "11.00"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.45"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "6.50"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.85"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "11.50"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.65"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.60"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.04"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "54.0"))
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.55"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.80"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.02"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "48.0"))
 
-MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.75"))
+MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.90"))
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 CORE_SPORT_HINTS = (
@@ -227,7 +230,7 @@ def score_leg(best_odds: float, all_odds: List[float], sport_key: str) -> Dict[s
         fav_bonus = 1.0
 
     shot_bonus = 10.0 if (best_odds >= 2.20 and edge >= 1.05) else 0.0
-    penalty = max(0.0, spread - 1.25) * 11.0
+    penalty = max(0.0, spread - 1.25) * 10.0
 
     raw_score = (
         (prob * 112.0)
@@ -328,23 +331,23 @@ def synergy_score(legs: List[Dict[str, Any]]) -> float:
 
 
 def calc_units(ctype: str, odds: float, score: float, edge: float, spread: float) -> int:
-    if spread > 1.85:
+    if spread > 1.90:
         return 1
     if ctype == "AKO2":
-        if odds <= 3.20 and score >= 65.0:
+        if odds <= 3.30 and score >= 63.0:
             return 4
-        if odds <= 4.30 and score >= 59.0:
-            return 3
-        return 2 if score >= 52.0 else 1
-    if ctype == "AKO3":
-        if odds <= 4.60 and score >= 63.0:
-            return 4
-        if odds <= 6.20 and score >= 57.0:
+        if odds <= 4.50 and score >= 57.0:
             return 3
         return 2 if score >= 50.0 else 1
-    if edge >= 1.09 and score >= 62.0:
+    if ctype == "AKO3":
+        if odds <= 4.80 and score >= 61.0:
+            return 4
+        if odds <= 6.50 and score >= 55.0:
+            return 3
+        return 2 if score >= 48.0 else 1
+    if edge >= 1.08 and score >= 60.0:
         return 4
-    if edge >= 1.05 and score >= 56.0:
+    if edge >= 1.04 and score >= 54.0:
         return 3
     return 2 if edge >= SINGLE_MIN_EDGE else 1
 
@@ -444,6 +447,7 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
             used |= s["event_ids"]
             singles_added += 1
 
+    # Awaryjne dopelnienie do minimalnej liczby kuponow z pozostalych dostepnych selekcji 1.20+
     if len(selected) < MIN_COUPONS_PER_SESSION:
         rem = [
             p for p in ranked
@@ -451,12 +455,12 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
             and p["event_id"] not in used
             and p["odds"] >= LEG_MIN_ODDS
         ]
-        for a, b in combinations(rem[:36], 2):
+        for a, b in combinations(rem[:40], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
             pair = {a["event_id"], b["event_id"]}
-            if ako >= AKO2_MIN_ODDS and not (pair & used):
+            if ako >= 1.44 and not (pair & used):
                 c_score = synergy_score([a, b])
                 c_edge = max(a["edge"], b["edge"])
                 c_spread = max(a["spread"], b["spread"])
@@ -465,7 +469,17 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
                 )
                 used |= pair
 
-    if len(selected) < MIN_COUPONS_PER_SESSION:
+    if len(selected) < MIN_COUPONS_PER_SESSION and rem:
+        for p in rem:
+            if len(selected) >= MIN_COUPONS_PER_SESSION:
+                break
+            if p["event_id"] not in used and p["odds"] >= 1.55:
+                selected.append(
+                    make_coupon("SINGLE", "SINGIEL (BEZ PODATKU)", [p], p["odds"], p["score"], p["edge"], p["spread"])
+                )
+                used.add(p["event_id"])
+
+    if not selected:
         return [], set()
 
     return selected[:MAX_COUPONS_PER_SESSION], used
@@ -492,7 +506,7 @@ def format_session_msg(
     if not coupons:
         return (
             f"{head}\n"
-            f"PASS - brak co najmniej `{MIN_COUPONS_PER_SESSION}` jakosciowe kupony `1.20+` "
+            f"PASS - brak jakosciowych selekcji `1.20+` "
             f"w oknie `{dt_from}` - `{dt_to}`."
         )
 
@@ -617,7 +631,10 @@ def run_session(mode: str) -> None:
                 picks.append(p)
 
     coupons, used = build_session_pack(picks, blocked)
-    send_tg_message(format_session_msg(mode, start_dt, end_dt, coupons))
+    if coupons or SEND_PASS_MESSAGES:
+        send_tg_message(format_session_msg(mode, start_dt, end_dt, coupons))
+    else:
+        log.info("Brak kuponow w oknie %s..%s - pomijam wysylke PASS.", start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"))
     if used:
         save_used_events(skey, blocked | used)
 
