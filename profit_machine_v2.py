@@ -16,7 +16,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("BETCLIC_PRO_ENGINE")
 
-DEFAULT_API_KEY = "ed94037f04a7311a57319cf74b9a83bf"
+DEFAULT_API_KEY = "2081d60fe601ccfb402ae3f893c006a9"
 DEFAULT_TG_TOKEN = "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo"
 DEFAULT_TG_CHAT = "-1004306783026"
 
@@ -32,8 +32,6 @@ DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
-# Domyslnie scisle okno od 04:30 do 20:00 w dniu 30/11/2026 (Europe/Warsaw).
-# Mozna nadpisac zmiennymi srodowiskowymi WINDOW_START_ISO / WINDOW_END_ISO.
 DEFAULT_WINDOW_START = "2026-11-30T04:30:00+01:00"
 DEFAULT_WINDOW_END = "2026-11-30T20:00:00+01:00"
 STRICT_FIXED_WINDOW = os.getenv("STRICT_FIXED_WINDOW", "true").strip().lower() in ("1", "true", "yes", "on")
@@ -152,7 +150,6 @@ def session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datetime]:
     fixed_start = parse_dt(DEFAULT_WINDOW_START)
     fixed_end = parse_dt(DEFAULT_WINDOW_END)
     if STRICT_FIXED_WINDOW and fixed_start is not None and fixed_end is not None:
-        # Gdy aktualny czas jest juz w trakcie lub po 04:30 w dniu 30/11/2026, trzymamy sztywny zakres 04:30..20:00
         if now_dt <= fixed_end + timedelta(hours=4):
             effective_start = max(fixed_start, now_dt - timedelta(minutes=15))
             if effective_start < fixed_end:
@@ -267,7 +264,6 @@ def extract_picks_from_events(
         if not eid or eid in blocked:
             continue
         dt = parse_dt(ev.get("commence_time"))
-        # Scisly filtr czasowy: tylko mecze w zadanym przedziale [start_dt, end_dt]
         if dt is None or not (start_dt <= dt <= end_dt):
             continue
         home = str(ev.get("home_team") or "").strip()
@@ -332,7 +328,6 @@ def synergy_score(legs: List[Dict[str, Any]]) -> float:
 
 
 def calc_units(ctype: str, odds: float, score: float, edge: float, spread: float) -> int:
-    # Mocne, stabilne stawkowanie 1j-4j pod szybki, bezpieczniejszy zysk na pewnych kuponach
     if spread > 1.85:
         return 1
     if ctype == "AKO2":
@@ -497,7 +492,7 @@ def format_session_msg(
     if not coupons:
         return (
             f"{head}\n"
-            f"PASS - brak co najmniej `{MIN_COUPONS_PER_SESSION}` jakosciowych kuponow `1.20+` "
+            f"PASS - brak co najmniej `{MIN_COUPONS_PER_SESSION}` jakosciowe kupony `1.20+` "
             f"w oknie `{dt_from}` - `{dt_to}`."
         )
 
