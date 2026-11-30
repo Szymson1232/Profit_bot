@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("BETCLIC_AKO_ENGINE")
+logger = logging.getLogger("BETCLIC_PRO_ENGINE")
 
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "64ea0f27d1bf2d4c4eeabf5e6b836be6").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
@@ -25,28 +25,31 @@ NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
 DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
-NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "18"))
+NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "24"))
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
-MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
+MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
+MAX_SINGLES_PER_SESSION = 1
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.30"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.50"))
+# Każde zdarzenie min. 1.20 pod grę bez podatku
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.20"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.40"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.69"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.50"))
 AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "5.50"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.19"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "9.00"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.95"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "9.50"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.55"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.10"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.04"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "55.0"))
+# 1 singiel na sesję z mocnym potencjałem / value (np. okolice 2.80+)
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.65"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.60"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.05"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "52.0"))
 
-MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.55"))
+MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.60"))
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 
@@ -54,7 +57,9 @@ def is_allowed_sport(sport: Dict[str, Any]) -> bool:
     key = str(sport.get("key") or "").strip().lower()
     if not key or sport.get("active") is False:
         return False
-    return not key.startswith(("horse_racing", "greyhound_racing"))
+    # Gramy każdy sport oprócz piłki nożnej (oraz wyścigów konnych/chartów)
+    excluded_prefixes = ("soccer", "horse_racing", "greyhound_racing")
+    return not key.startswith(excluded_prefixes)
 
 
 def prettify_sport(sport: Dict[str, Any]) -> str:
@@ -114,7 +119,11 @@ def fetch_sports() -> List[Dict[str, Any]]:
             logger.warning("Błąd pobierania listy sportów: status=%s", r.status_code)
             return []
         data = r.json()
-        return [s for s in data if isinstance(s, dict) and is_allowed_sport(s)] if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        allowed = [s for s in data if isinstance(s, dict) and is_allowed_sport(s)]
+        logger.info("Załadowano %d dyscyplin (bez piłki nożnej).", len(allowed))
+        return allowed
     except Exception as exc:
         logger.warning("Wyjątek listy sportów: %s", exc)
         return []
@@ -154,7 +163,12 @@ def score_leg_quality(best_odds: float, all_odds: List[float]) -> Dict[str, Any]
     spread = (max(all_odds) / min(all_odds)) if len(all_odds) >= 2 and min(all_odds) > 0 else 1.0
     implied_prob = (1.0 / best_odds) if best_odds > 0 else 0.0
 
-    hit_score = round((implied_prob * 100.0) + (min(edge, 1.25) * 18.0) - max(0.0, spread - 1.15) * 15.0, 2)
+    # Łączymy wysoką trafność, przewagę nad rynkiem oraz dodatni impuls dla mocnych kursów z value
+    strong_shot_bonus = 8.0 if (best_odds >= 2.30 and edge >= 1.06) else 0.0
+    hit_score = round(
+        (implied_prob * 92.0) + (min(edge, 1.35) * 24.0) + strong_shot_bonus - max(0.0, spread - 1.20) * 14.0,
+        2,
+    )
     return {
         "hit_score": hit_score,
         "edge": round(edge, 3),
@@ -175,7 +189,7 @@ def extract_picks(
 ) -> List[Dict[str, Any]]:
     picks: List[Dict[str, Any]] = []
     min_odds = LEG_MIN_ODDS
-    max_odds = LEG_MAX_ODDS if strict else SINGLE_MAX_ODDS
+    max_odds = SINGLE_MAX_ODDS if not strict else LEG_MAX_ODDS
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -244,18 +258,19 @@ def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, max_s
     if max_spread > MAX_SUSPICIOUS_SPREAD:
         return 1
     if ctype == "AKO2":
-        if odds <= 2.45 and hit_score >= 64.0:
+        if odds <= 2.50 and hit_score >= 62.0:
             return 4
-        if odds <= 3.30 and hit_score >= 58.0:
+        if odds <= 3.40 and hit_score >= 56.0:
             return 3
-        return 2 if hit_score >= 52.0 else 1
+        return 2 if hit_score >= 50.0 else 1
     if ctype == "AKO3":
-        if odds <= 3.60 and hit_score >= 60.0:
+        if odds <= 3.80 and hit_score >= 58.0:
             return 3
-        return 2 if hit_score >= 53.0 else 1
-    if max_edge >= 1.10 and hit_score >= 66.0 and odds <= 2.40:
+        return 2 if hit_score >= 51.0 else 1
+    # Singiel z mocnym potencjałem / value
+    if max_edge >= 1.12 and hit_score >= 60.0:
         return 3
-    if max_edge >= SINGLE_MIN_EDGE and hit_score >= SINGLE_MIN_HIT_SCORE:
+    if max_edge >= SINGLE_MIN_EDGE:
         return 2
     return 1
 
@@ -293,7 +308,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     single_candidates: List[Dict[str, Any]] = []
 
     ako_pool = [p for p in ranked if LEG_MIN_ODDS <= p["odds"] <= LEG_MAX_ODDS]
-    for a, b in combinations(ako_pool[:35], 2):
+    for a, b in combinations(ako_pool[:40], 2):
         ako = round(a["odds"] * b["odds"], 2)
         if AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS:
             ako_candidates.append(
@@ -308,7 +323,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
             )
 
-    for a, b, c in combinations(ako_pool[:28], 3):
+    for a, b, c in combinations(ako_pool[:32], 3):
         ako = round(a["odds"] * b["odds"] * c["odds"], 2)
         if AKO3_MIN_ODDS <= ako <= AKO3_MAX_ODDS:
             ako_candidates.append(
@@ -327,15 +342,16 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
         if SINGLE_MIN_ODDS <= p["odds"] <= SINGLE_MAX_ODDS:
             if p["edge"] >= SINGLE_MIN_EDGE and p["hit_score"] >= SINGLE_MIN_HIT_SCORE:
                 single_candidates.append(
-                    build_coupon("SINGLE", "SINGIEL (VALUE)", [p], p["odds"], p["hit_score"], p["edge"], p["spread"])
+                    build_coupon("SINGLE", "SINGIEL (BEZ PODATKU)", [p], p["odds"], p["hit_score"], p["edge"], p["spread"])
                 )
 
     ako_candidates.sort(key=lambda x: (x["hit_score"], -x["odds"]), reverse=True)
-    single_candidates.sort(key=lambda x: (x["max_edge"], x["hit_score"]), reverse=True)
+    single_candidates.sort(key=lambda x: (x["hit_score"], x["max_edge"]), reverse=True)
 
     selected: List[Dict[str, Any]] = []
     used: Set[str] = set()
 
+    # 1. Najpierw najmocniejsze AKO2 i AKO3
     for c in ako_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION:
             break
@@ -343,18 +359,20 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             selected.append(c)
             used |= c["event_ids"]
 
+    # 2. Dokładamy dokładnie 1 singiel na sesję (jeśli jest warta strzału opcja z potencjałem)
     added_singles = 0
     for s in single_candidates:
-        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= 2:
+        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
             break
         if not (s["event_ids"] & blocked) and not (s["event_ids"] & used):
             selected.append(s)
             used |= s["event_ids"]
             added_singles += 1
 
+    # 3. Dociągnięcie do minimum 3 kuponów na sesję z dostępnych pozycji 1.20+
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.60]
-        for a, b in combinations(remaining[:30], 2):
+        remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and p["odds"] >= LEG_MIN_ODDS]
+        for a, b in combinations(remaining[:35], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
@@ -386,13 +404,13 @@ def clean_txt(val: Any) -> str:
 def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]]) -> str:
     title = "SESJA DZIEŃ (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
     head = (
-        f"🔥💎 *{title} — BETCLIC AKO & VALUE*\n"
+        f"🔥💎 *{title} — PRO AKO & VALUE (NO SOCCER)*\n"
         f"🕒 Okno: `{start_dt.strftime('%d.%m %H:%M')}` – `{end_dt.strftime('%d.%m %H:%M')}`\n"
-        f"🎯 Każde zdarzenie `{LEG_MIN_ODDS:.2f}+` | Głównie *AKO2 / AKO3* | `1j = {UNIT_PLN} PLN` (`1j–4j`)\n"
+        f"🎯 Zdarzenia `{LEG_MIN_ODDS:.2f}+` | *AKO2 / AKO3* + max *1 SINGIEL* | `1j = {UNIT_PLN} PLN` (`1j–4j`)\n"
         f"━━━━━━━━━━━━━━━━━━━━"
     )
     if not coupons:
-        return f"{head}\n🛑 *PASS* — za mało jakościowych pozycji `{LEG_MIN_ODDS:.2f}+` pod próg min. `{MIN_COUPONS_PER_SESSION}` kuponów."
+        return f"{head}\n🛑 *PASS* — mniej niż `{MIN_COUPONS_PER_SESSION}` jakościowe kupony `{LEG_MIN_ODDS:.2f}+`."
 
     ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
     sng_cnt = len(coupons) - ako_cnt
@@ -415,7 +433,7 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
     total_pln = sum(c["stake_pln"] for c in coupons)
     parts.append(
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 Kuponów: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGLE*) | "
+        f"📊 Kuponów: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGIEL*) | "
         f"💰 Suma: *{total_u}j ({total_pln} PLN)*"
     )
     return "\n\n".join(parts)
@@ -474,13 +492,17 @@ def run_session(mode: str) -> None:
         save_used_events(sess_key, blocked | used)
 
 
+def resolve_mode(now_dt: datetime) -> str:
+    return "day" if DAY_DROP_HOUR <= now_dt.hour < NIGHT_DROP_HOUR else "night"
+
+
 def main() -> None:
-    logger.info("Start silnika BETCLIC AKO ENGINE (%s)", TZ)
+    logger.info("Start silnika BETCLIC PRO ENGINE (%s)", TZ)
     if START_NOW:
         try:
-            run_session("day")
+            run_session(resolve_mode(datetime.now(TZ)))
         except Exception as exc:
-            logger.exception("Błąd przy starcie sesji dziennej: %s", exc)
+            logger.exception("Błąd przy skanie startowym: %s", exc)
 
     schedule_map = {
         (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
