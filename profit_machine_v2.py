@@ -42,24 +42,26 @@ STRICT_FIXED_WINDOW = os.getenv("STRICT_FIXED_WINDOW", "true").strip().lower() i
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 
-MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "2"))
-MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
-MAX_SINGLES_PER_SESSION = 1
+MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "1"))
+MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "4"))
+MAX_AKO3_PER_SESSION = int(os.getenv("MAX_AKO3_PER_SESSION", "1"))
+MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
 LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.20"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.60"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.35"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.45"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "6.50"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.85"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "11.50"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.50"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "5.20"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.00"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "8.50"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.55"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.80"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.02"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "48.0"))
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.60"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.20"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.04"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "55.0"))
 
-MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.90"))
+MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.75"))
+API_REGIONS = os.getenv("API_REGIONS", "eu,uk,us").strip()
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 CORE_SPORT_HINTS = (
@@ -74,16 +76,71 @@ EXCLUDED_SPORT_PREFIXES = (
     "soccer",
     "horse_racing",
     "greyhound_racing",
+    "politics",
 )
+
+EXCLUDED_SPORT_SUFFIXES = (
+    "_winner",
+    "_championship_winner",
+    "_tournament_winner",
+)
+
+EXCLUDED_SPORT_SUBSTRINGS = (
+    "_championship_",
+    "super_bowl",
+    "presidential_election",
+    "outright",
+    "futures",
+)
+
+ALLOWED_SPORT_GROUPS = (
+    "basketball",
+    "american football",
+    "ice hockey",
+    "tennis",
+    "mma",
+    "boxing",
+    "esports",
+    "volleyball",
+    "handball",
+    "rugby",
+    "baseball",
+    "table tennis",
+    "darts",
+)
+
+# Ile maksymalnie dyscyplin skanowac w jednej sesji, zeby nie przepalac limitu API na martwe/futures rynki
+MAX_SPORTS_TO_SCAN = int(os.getenv("MAX_SPORTS_TO_SCAN", "12"))
 
 
 def is_allowed_sport(sport: Dict[str, Any]) -> bool:
     key = str(sport.get("key") or "").strip().lower()
+    group = str(sport.get("group") or "").strip().lower()
     if not key:
         return False
     if sport.get("active") is False:
         return False
-    return not key.startswith(EXCLUDED_SPORT_PREFIXES)
+    if sport.get("has_outrights") is True:
+        return False
+    if key.startswith(EXCLUDED_SPORT_PREFIXES):
+        return False
+    if any(key.endswith(suf) for suf in EXCLUDED_SPORT_SUFFIXES):
+        return False
+    if any(sub in key for sub in EXCLUDED_SPORT_SUBSTRINGS):
+        return False
+    if group and not any(g in group for g in ALLOWED_SPORT_GROUPS):
+        return False
+    return True
+
+
+def sport_scan_rank(sport: Dict[str, Any]) -> Tuple[int, str]:
+    key = str(sport.get("key") or "").strip().lower()
+    for idx, prefix in enumerate(CORE_SPORT_HINTS):
+        if key.startswith(prefix):
+            return (idx, key)
+    if any(tag in key for tag in ("nba", "nhl", "nfl", "ncaab", "ncaaf", "euroleague", "tennis", "ufc", "mma", "hockey", "basketball")):
+        return (10, key)
+    return (20, key)
 
 
 def prettify_sport(sport: Dict[str, Any]) -> str:
@@ -430,15 +487,33 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
 
     selected: List[Dict[str, Any]] = []
     used: Set[str] = set()
+    ako2_added = 0
+    ako3_added = 0
+    singles_added = 0
 
-    for c in ako_candidates:
-        if len(selected) >= MAX_COUPONS_PER_SESSION:
+    ako2_list = [c for c in ako_candidates if c["type"] == "AKO2"]
+    ako3_list = [c for c in ako_candidates if c["type"] == "AKO3"]
+
+    for c in ako2_list:
+        if len(selected) >= MAX_COUPONS_PER_SESSION or ako2_added >= 2:
             break
+        if c["score"] < 52.0:
+            continue
         if not (c["event_ids"] & blocked) and not (c["event_ids"] & used):
             selected.append(c)
             used |= c["event_ids"]
+            ako2_added += 1
 
-    singles_added = 0
+    for c in ako3_list:
+        if len(selected) >= MAX_COUPONS_PER_SESSION or ako3_added >= MAX_AKO3_PER_SESSION:
+            break
+        if c["score"] < 54.0:
+            continue
+        if not (c["event_ids"] & blocked) and not (c["event_ids"] & used):
+            selected.append(c)
+            used |= c["event_ids"]
+            ako3_added += 1
+
     for s in single_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION or singles_added >= MAX_SINGLES_PER_SESSION:
             break
@@ -447,37 +522,33 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
             used |= s["event_ids"]
             singles_added += 1
 
-    # Awaryjne dopelnienie do minimalnej liczby kuponow z pozostalych dostepnych selekcji 1.20+
-    if len(selected) < MIN_COUPONS_PER_SESSION:
+    # Jesli nie zebrano nic powyzej wysokiego progu, bierzemy max 1 najlepszy AKO2 albo singiel 1.20+
+    if not selected:
+        for c in ako2_list:
+            if not (c["event_ids"] & blocked) and not (c["event_ids"] & used):
+                selected.append(c)
+                used |= c["event_ids"]
+                break
+
+    if not selected:
         rem = [
             p for p in ranked
             if p["event_id"] not in blocked
             and p["event_id"] not in used
             and p["odds"] >= LEG_MIN_ODDS
         ]
-        for a, b in combinations(rem[:40], 2):
-            if len(selected) >= MIN_COUPONS_PER_SESSION:
-                break
+        if len(rem) >= 2:
+            a, b = rem[0], rem[1]
             ako = round(a["odds"] * b["odds"], 2)
-            pair = {a["event_id"], b["event_id"]}
-            if ako >= 1.44 and not (pair & used):
-                c_score = synergy_score([a, b])
-                c_edge = max(a["edge"], b["edge"])
-                c_spread = max(a["spread"], b["spread"])
-                selected.append(
-                    make_coupon("AKO2", "AKO2", [a, b], ako, c_score, c_edge, c_spread)
-                )
-                used |= pair
-
-    if len(selected) < MIN_COUPONS_PER_SESSION and rem:
-        for p in rem:
-            if len(selected) >= MIN_COUPONS_PER_SESSION:
-                break
-            if p["event_id"] not in used and p["odds"] >= 1.55:
-                selected.append(
-                    make_coupon("SINGLE", "SINGIEL (BEZ PODATKU)", [p], p["odds"], p["score"], p["edge"], p["spread"])
-                )
-                used.add(p["event_id"])
+            c_score = synergy_score([a, b])
+            c_edge = max(a["edge"], b["edge"])
+            c_spread = max(a["spread"], b["spread"])
+            selected.append(make_coupon("AKO2", "AKO2", [a, b], ako, c_score, c_edge, c_spread))
+            used |= {a["event_id"], b["event_id"]}
+        elif len(rem) == 1:
+            p = rem[0]
+            selected.append(make_coupon("SINGLE", "SINGIEL (BEZ PODATKU)", [p], p["odds"], p["score"], p["edge"], p["spread"]))
+            used.add(p["event_id"])
 
     if not selected:
         return [], set()
@@ -592,9 +663,13 @@ def run_session(mode: str) -> None:
 
     raw_sports = fetch_json("/sports", {"apiKey": ODDS_API_KEY, "all": "false"})
     if isinstance(raw_sports, list):
-        sports = [s for s in raw_sports if isinstance(s, dict) and is_allowed_sport(s)]
+        allowed_sports = [s for s in raw_sports if isinstance(s, dict) and is_allowed_sport(s)]
+        sports = sorted(allowed_sports, key=sport_scan_rank)[:MAX_SPORTS_TO_SCAN]
     else:
         sports = []
+
+    log.info("Wybrano %d dyscyplin do skanu (limit=%d)", len(sports), MAX_SPORTS_TO_SCAN)
+    commence_to_iso = end_dt.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     strict_picks: List[Dict[str, Any]] = []
     relaxed_picks: List[Dict[str, Any]] = []
@@ -607,9 +682,10 @@ def run_session(mode: str) -> None:
             f"/sports/{skey_api}/odds",
             {
                 "apiKey": ODDS_API_KEY,
-                "regions": "eu,uk,us,au",
+                "regions": API_REGIONS,
                 "markets": "h2h",
                 "oddsFormat": "decimal",
+                "commenceTo": commence_to_iso,
             },
         )
         if isinstance(evs, list):
