@@ -1,4 +1,4 @@
-code = '''import os
+import os
 import sys
 import json
 import time as pytime
@@ -405,13 +405,13 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
     base_title = "SESJA DZIEN (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
     title = f"TEST - {base_title}" if test_run else base_title
     head = (
-        f"*{title} - BETCLIC AKO & VALUE*\\n"
-        f"Okno: `{start_dt.strftime(\x27%d.%m %H:%M\x27)}` - `{end_dt.strftime(\x27%d.%m %H:%M\x27)}`\\n"
-        f"Kazde zdarzenie `{LEG_MIN_ODDS:.2f}+` | Glownie *AKO2 / AKO3* | `1j = {UNIT_PLN} PLN` (`1j-4j`)\\n"
+        f"*{title} - BETCLIC AKO & VALUE*\n"
+        f"Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}`\n"
+        f"Kazde zdarzenie `{LEG_MIN_ODDS:.2f}+` | Glownie *AKO2 / AKO3* | `1j = {UNIT_PLN} PLN` (`1j-4j`)\n"
         f"--------------------"
     )
     if not coupons:
-        return f"{head}\\nPASS - za malo jakosciowych pozycji `{LEG_MIN_ODDS:.2f}+` pod prog min. `{MIN_COUPONS_PER_SESSION}` kuponow."
+        return f"{head}\nPASS - za malo jakosciowych pozycji `{LEG_MIN_ODDS:.2f}+` pod prog min. `{MIN_COUPONS_PER_SESSION}` kuponow."
 
     ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
     sng_cnt = len(coupons) - ako_cnt
@@ -419,25 +419,25 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
 
     for idx, c in enumerate(coupons, start=1):
         lines = [
-            f"*KUPON #{idx} [{clean_txt(c[\x27label\x27])}]* | Kurs: *{c[\x27odds\x27]:.2f}* | "
-            f"Stawka: *{c[\x27units\x27]}j ({c[\x27stake_pln\x27]} PLN)* | Wygrana: *{c[\x27potential_return\x27]:.2f} PLN*"
+            f"*KUPON #{idx} [{clean_txt(c['label'])}]* | Kurs: *{c['odds']:.2f}* | "
+            f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* | Wygrana: *{c['potential_return']:.2f} PLN*"
         ]
         for leg in c["legs"]:
             lines.append(
-                f"- *{clean_txt(leg[\x27sport_label\x27])}* - `{leg[\x27commence\x27].strftime(\x27%d.%m %H:%M\x27)}`\\n"
-                f"  `{clean_txt(leg[\x27home\x27])} vs {clean_txt(leg[\x27away\x27])}`\\n"
-                f"  Typ: *{clean_txt(leg[\x27selection\x27])}* @ *{leg[\x27odds\x27]:.2f}* (sr. `{leg[\x27avg_odds\x27]:.2f}`, {clean_txt(leg[\x27bookmaker\x27])})"
+                f"- *{clean_txt(leg['sport_label'])}* - `{leg['commence'].strftime('%d.%m %H:%M')}`\n"
+                f"  `{clean_txt(leg['home'])} vs {clean_txt(leg['away'])}`\n"
+                f"  Typ: *{clean_txt(leg['selection'])}* @ *{leg['odds']:.2f}* (sr. `{leg['avg_odds']:.2f}`, {clean_txt(leg['bookmaker'])})"
             )
-        parts.append("\\n".join(lines))
+        parts.append("\n".join(lines))
 
     total_u = sum(c["units"] for c in coupons)
     total_pln = sum(c["stake_pln"] for c in coupons)
     parts.append(
-        f"--------------------\\n"
+        f"--------------------\n"
         f"Kuponow: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGLE*) | "
         f"Suma: *{total_u}j ({total_pln} PLN)*"
     )
-    return "\\n\\n".join(parts)
+    return "\n\n".join(parts)
 
 
 def send_tg(text: str) -> None:
@@ -546,10 +546,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-'''
-
-with open("ako_engine_ready.py", "w", encoding="utf-8") as f:
-    f.write(code)
-
-compile(code, "ako_engine_ready.py", "exec")
-print("READY_OK")
