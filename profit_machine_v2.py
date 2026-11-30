@@ -1,75 +1,125 @@
-import os
 import json
-import time as pytime
 import logging
+import os
+import time as pytime
 from datetime import datetime, timedelta
 from itertools import combinations
 from statistics import mean, median
-from typing import List, Dict, Any, Tuple, Set, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
+
 import requests
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("BETCLIC_PRO_ENGINE")
+log = logging.getLogger("BETCLIC_PRO")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "ed94037f04a7311a57319cf74b9a83bf").strip()
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
+API_KEY = os.getenv("ODDS_API_KEY", "ed94037f04a7311a57319cf74b9a83bf").strip()
+TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
+TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes", "on")
 
-DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "7"))
-DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
-NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
-NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
-
-DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
-NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "24"))
+DAY_H, DAY_M = int(os.getenv("DAY_DROP_HOUR", "7")), int(os.getenv("DAY_DROP_MINUTE", "0"))
+NIGHT_H, NIGHT_M = int(os.getenv("NIGHT_DROP_HOUR", "20")), int(os.getenv("NIGHT_DROP_MINUTE", "0"))
+WIN_H = int(os.getenv("SESSION_WINDOW_HOURS", "24"))
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
-
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
-MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
-MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
-MAX_SINGLES_PER_SESSION = 1
+MIN_CPN = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
+MAX_CPN = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
+MAX_SNG = 1
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.20"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.40"))
-
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.50"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "5.50"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.95"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "9.50"))
-
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.65"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.60"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.05"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "52.0"))
-
-MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.60"))
+LEG_MIN = float(os.getenv("LEG_MIN_ODDS", "1.20"))
+LEG_MAX = float(os.getenv("LEG_MAX_ODDS", "2.40"))
+AKO2_MIN, AKO2_MAX = 1.50, 5.50
+AKO3_MIN, AKO3_MAX = 1.95, 9.50
+SNG_MIN, SNG_MAX = 1.65, 3.60
+SNG_MIN_EDGE, SNG_MIN_SCORE = 1.05, 52.0
+MAX_SPREAD = 1.60
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 
-def is_allowed_sport(sport: Dict[str, Any]) -> bool:
-    key = str(sport.get("key") or "").strip().lower()
-    if not key or sport.get("active") is False:
+def allowed_sport(sp: Dict[str, Any]) -> bool:
+    k = str(sp.get("key") or "").strip().lower()
+    if not k or sp.get("active") is False:
         return False
-    excluded_prefixes = ("soccer", "horse_racing", "greyhound_racing")
-    return not key.startswith(excluded_prefixes)
+    return not k.startswith(("soccer", "horse_racing", "greyhound_racing"))
 
 
-def prettify_sport(sport: Dict[str, Any]) -> str:
-    title = str(sport.get("title") or "").strip()
-    group = str(sport.get("group") or "").strip()
-    if title and group and group.lower() not in title.lower():
-        return f"{group} — {title}"
-    return title or str(sport.get("key") or "Sport").replace("_", " ").title()
+def fmt_sport(sp: Dict[str, Any]) -> str:
+    t = str(sp.get("title") or "").strip()
+    g = str(sp.get("group") or "").strip()
+    return f"{g} — {t}" if t and g and g.lower() not in t.lower() else (t or str(sp.get("key") or "Sport"))
 
 
-def session_key_for(mode: str, now_dt: datetime) -> str:
-    return f"{now_dt.date().isoformat()}_{mode}"
+def sess_key(mode: str, dt: datetime) -> str:
+    return f"{dt.date().isoformat()}_{mode}"
 
 
-def load_used_events(sess_key: str) -> Set[str]:
-    if not os.path.exists(STATE_FILE
+def load_used(key: str) -> Set[str]:
+    if not os.path.exists(STATE_FILE):
+        return set()
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("session") == key and isinstance(d.get("used_ids"), list):
+            return {str(x) for x in d["used_ids"] if x}
+    except Exception as e:
+        log.warning("Stan load err: %s", e)
+    return set()
+
+
+def save_used(key: str, used: Set[str]) -> None:
+    try:
+        d = os.path.dirname(STATE_FILE)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"session": key, "used_ids": sorted(used)}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATE_FILE)
+    except Exception as e:
+        log.warning("Stan save err: %s", e)
+
+
+def parse_dt(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+        return dt.astimezone(TZ)
+    except Exception:
+        return None
+
+
+def get_sports() -> List[Dict[str, Any]]:
+    try:
+        r = requests.get(f"{BASE_URL}/sports", params={"apiKey": API_KEY, "all": "false"}, timeout=25)
+        if r.status_code != 200:
+            log.warning("Sports status=%s", r.status_code)
+            return []
+        data = r.json()
+        out = [s for s in data if isinstance(s, dict) and allowed_sport(s)] if isinstance(data, list) else []
+        log.info("Sporty (bez piłki): %d", len(out))
+        return out
+    except Exception as e:
+        log.warning("Sports err: %s", e)
+        return []
+
+
+def get_odds(sport_key: str) -> List[Dict[str, Any]]:
+    try:
+        r = requests.get(
+            f"{BASE_URL}/sports/{sport_key}/odds",
+            params={"apiKey": API_KEY, "regions": "eu,uk,us,au", "markets": "h2h", "oddsFormat": "decimal"},
+            timeout=25,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        return data if isinstance(data, list) else []
+    except Exception as e:
+        log.warning("Odds %s err: %s", sport_key, e
