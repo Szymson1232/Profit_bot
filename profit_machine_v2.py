@@ -16,27 +16,19 @@ log = logging.getLogger("BETCLIC_PRO")
 API_KEY = os.getenv("ODDS_API_KEY", "ed94037f04a7311a57319cf74b9a83bf").strip()
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
-
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes", "on")
 
 DAY_H, DAY_M = int(os.getenv("DAY_DROP_HOUR", "7")), int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_H, NIGHT_M = int(os.getenv("NIGHT_DROP_HOUR", "20")), int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 WIN_H = int(os.getenv("SESSION_WINDOW_HOURS", "24"))
-
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
+
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 MIN_CPN = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
 MAX_CPN = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
-MAX_SNG = 1
-
 LEG_MIN = float(os.getenv("LEG_MIN_ODDS", "1.20"))
 LEG_MAX = float(os.getenv("LEG_MAX_ODDS", "2.40"))
-AKO2_MIN, AKO2_MAX = 1.50, 5.50
-AKO3_MIN, AKO3_MAX = 1.95, 9.50
-SNG_MIN, SNG_MAX = 1.65, 3.60
-SNG_MIN_EDGE, SNG_MIN_SCORE = 1.05, 52.0
-MAX_SPREAD = 1.60
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 
@@ -50,11 +42,7 @@ def allowed_sport(sp: Dict[str, Any]) -> bool:
 def fmt_sport(sp: Dict[str, Any]) -> str:
     t = str(sp.get("title") or "").strip()
     g = str(sp.get("group") or "").strip()
-    return f"{g} — {t}" if t and g and g.lower() not in t.lower() else (t or str(sp.get("key") or "Sport"))
-
-
-def sess_key(mode: str, dt: datetime) -> str:
-    return f"{dt.date().isoformat()}_{mode}"
+    return f"{g} — {t}" if t and g and g.lower() not in t.lower() else (t or "Sport")
 
 
 def load_used(key: str) -> Set[str]:
@@ -65,8 +53,8 @@ def load_used(key: str) -> Set[str]:
             d = json.load(f)
         if isinstance(d, dict) and d.get("session") == key and isinstance(d.get("used_ids"), list):
             return {str(x) for x in d["used_ids"] if x}
-    except Exception as e:
-        log.warning("Stan load err: %s", e)
+    except Exception as exc:
+        log.warning("Load err: %s", exc)
     return set()
 
 
@@ -79,8 +67,8 @@ def save_used(key: str, used: Set[str]) -> None:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"session": key, "used_ids": sorted(used)}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, STATE_FILE)
-    except Exception as e:
-        log.warning("Stan save err: %s", e)
+    except Exception as exc:
+        log.warning("Save err: %s", exc)
 
 
 def parse_dt(raw: Any) -> Optional[datetime]:
@@ -95,31 +83,63 @@ def parse_dt(raw: Any) -> Optional[datetime]:
         return None
 
 
-def get_sports() -> List[Dict[str, Any]]:
+def api_get(path: str, params: Dict[str, Any]) -> Any:
     try:
-        r = requests.get(f"{BASE_URL}/sports", params={"apiKey": API_KEY, "all": "false"}, timeout=25)
+        r = requests.get(f"{BASE_URL}{path}", params=params, timeout=25)
         if r.status_code != 200:
-            log.warning("Sports status=%s", r.status_code)
-            return []
-        data = r.json()
-        out = [s for s in data if isinstance(s, dict) and allowed_sport(s)] if isinstance(data, list) else []
-        log.info("Sporty (bez piłki): %d", len(out))
-        return out
-    except Exception as e:
-        log.warning("Sports err: %s", e)
-        return []
+            log.warning("API %s status=%s", path, r.status_code)
+            return None
+        return r.json()
+    except Exception as exc:
+        log.warning("API %s err: %s", path, exc)
+        return None
 
 
-def get_odds(sport_key: str) -> List[Dict[str, Any]]:
-    try:
-        r = requests.get(
-            f"{BASE_URL}/sports/{sport_key}/odds",
-            params={"apiKey": API_KEY, "regions": "eu,uk,us,au", "markets": "h2h", "oddsFormat": "decimal"},
-            timeout=25,
-        )
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        return data if isinstance(data, list) else []
-    except Exception as e:
-        log.warning("Odds %s err: %s", sport_key, e
+def score_pick(bp: float, prices: List[float]) -> Dict[str, float]:
+    avg_p = mean(prices) if prices else bp
+    if len(prices) >= 3:
+        ref = median(sorted(prices)[:-1])
+    elif len(prices) == 2:
+        ref = sorted(prices)[0]
+    else:
+        ref = bp
+    edge = (bp / ref) if ref > 0 else 1.0
+    sp = (max(prices) / min(prices)) if len(prices) >= 2 and min(prices) > 0 else 1.0
+    prob = (1.0 / bp) if bp > 0 else 0.0
+    bonus = 8.0 if (bp >= 2.30 and edge >= 1.06) else 0.0
+    sc = round((prob * 92.0) + (min(edge, 1.35) * 24.0) + bonus - max(0.0, sp - 1.20) * 14.0, 2)
+    return {"score": sc, "edge": round(edge, 3), "avg": round(avg_p, 2), "spread": round(sp, 2)}
+
+
+def extract_picks(
+    events: List[Dict[str, Any]], skey: str, slabel: str, t0: datetime, t1: datetime, blocked: Set[str], strict: bool
+) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    hi = LEG_MAX if strict else 3.60
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        eid = str(ev.get("id") or "").strip()
+        if not eid or eid in blocked:
+            continue
+        dt = parse_dt(ev.get("commence_time"))
+        if dt is None or not (t0 <= dt <= t1):
+            continue
+        home, away = str(ev.get("home_team") or "").strip(), str(ev.get("away_team") or "").strip()
+        if not home or not away:
+            continue
+        sides: Dict[str, List[Tuple[float, str]]] = {home: [], away: []}
+        for bm in ev.get("bookmakers") or []:
+            if not isinstance(bm, dict):
+                continue
+            bname = str(bm.get("title") or "Book")
+            for mkt in bm.get("markets") or []:
+                if not isinstance(mkt, dict) or mkt.get("key") != "h2h":
+                    continue
+                for o in mkt.get("outcomes") or []:
+                    if not isinstance(o, dict):
+                        continue
+                    nm, pr = o.get("name"), o.get("price")
+                    if nm in sides and isinstance(pr, (int, float)) and not isinstance(pr, bool):
+                        p = float(pr)
+                        if LEG
