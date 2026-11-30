@@ -390,40 +390,4 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
 
 
 def clean_txt(val: Any) -> str:
-    return "".join(ch for ch in str(val or "") if ch not in "*_`[")
-
-
-def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]]) -> str:
-    title = "SESJA DZIEŃ (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
-    head = (
-        f"🔥💎 *{title} — PRO AKO & VALUE (NO SOCCER)*\n"
-        f"🕒 Okno: `{start_dt.strftime('%d.%m %H:%M')}` – `{end_dt.strftime('%d.%m %H:%M')}`\n"
-        f"🎯 Zdarzenia `{LEG_MIN_ODDS:.2f}+` | *AKO2 / AKO3* + max *1 SINGIEL* | `1j = {UNIT_PLN} PLN` (`1j–4j`)\n"
-        f"━━━━━━━━━━━━━━━━━━━━"
-    )
-    if not coupons:
-        return f"{head}\n🛑 *PASS* — mniej niż `{MIN_COUPONS_PER_SESSION}` jakościowe kupony `{LEG_MIN_ODDS:.2f}+`."
-
-    ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
-    sng_cnt = len(coupons) - ako_cnt
-    parts = [head]
-
-    for idx, c in enumerate(coupons, start=1):
-        lines = [
-            f"*KUPON #{idx} [{clean_txt(c['label'])}]* | Kurs: *{c['odds']:.2f}* | "
-            f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* | Wygrana: *{c['potential_return']:.2f} PLN*"
-        ]
-        for leg in c["legs"]:
-            lines.append(
-                f"• *{clean_txt(leg['sport_label'])}* — `{leg['commence'].strftime('%d.%m %H:%M')}`\n"
-                f"  `{clean_txt(leg['home'])} vs {clean_txt(leg['away'])}`\n"
-                f"  Typ: *{clean_txt(leg['selection'])}* @ *{leg['odds']:.2f}* (śr. `{leg['avg_odds']:.2f}`, {clean_txt(leg['bookmaker'])})"
-            )
-        parts.append("\n".join(lines))
-
-    total_u = sum(c["units"] for c in coupons)
-    total_pln = sum(c["stake_pln"] for c in coupons)
-    parts.append(
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 Kuponów: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGIEL*) | "
-        f"💰 Suma: *{total_u}j ({total_pln
+    return "".join(ch
