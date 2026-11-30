@@ -26,7 +26,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("BETCLIC_AKO_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "2081d60fe601ccfb402ae3f893c006a9").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "51d5aaa12c46026165d88a070bf4ef8b").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
