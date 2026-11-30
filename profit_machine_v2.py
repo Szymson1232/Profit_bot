@@ -403,4 +403,221 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
     for s in single_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION or singles_added >= MAX_SINGLES_PER_SESSION:
             break
-        if not (s["
+        if not (s["event_ids"] & blocked) and not (s["event_ids"] & used):
+            selected.append(s)
+            used |= s["event_ids"]
+            singles_added += 1
+
+    if len(selected) < MIN_COUPONS_PER_SESSION:
+        rem = [
+            p for p in ranked
+            if p["event_id"] not in blocked
+            and p["event_id"] not in used
+            and p["odds"] >= LEG_MIN_ODDS
+        ]
+        for a, b in combinations(rem[:36], 2):
+            if len(selected) >= MIN_COUPONS_PER_SESSION:
+                break
+            ako = round(a["odds"] * b["odds"], 2)
+            pair = {a["event_id"], b["event_id"]}
+            if ako >= 1.50 and not (pair & used):
+                c_score = synergy_score([a, b])
+                c_edge = max(a["edge"], b["edge"])
+                c_spread = max(a["spread"], b["spread"])
+                selected.append(
+                    make_coupon("AKO2", "AKO2", [a, b], ako, c_score, c_edge, c_spread)
+                )
+                used |= pair
+
+    if len(selected) < MIN_COUPONS_PER_SESSION:
+        return [], set()
+
+    return selected[:MAX_COUPONS_PER_SESSION], used
+
+
+def sanitize_tg(val: Any) -> str:
+    return "".join(ch for ch in str(val or "") if ch not in "*_`[")
+
+
+def format_session_msg(
+    mode: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    coupons: List[Dict[str, Any]],
+) -> str:
+    tag = "SESJA DZIEN (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
+    dt_from = start_dt.strftime("%d.%m %H:%M")
+    dt_to = end_dt.strftime("%d.%m %H:%M")
+    head = (
+        f"*{tag} - BETCLIC PRO AKO (NO SOCCER)*\n"
+        f"Okno: `{dt_from}` - `{dt_to}` | Min `1.20+` | `1j = {UNIT_PLN} PLN`\n"
+        f"--------------------"
+    )
+    if not coupons:
+        return (
+            f"{head}\n"
+            f"PASS - mniej niz `{MIN_COUPONS_PER_SESSION}` jakosciowe kupony `1.20+`."
+        )
+
+    ako_count = sum(1 for c in coupons if c["type"] != "SINGLE")
+    sng_count = len(coupons) - ako_count
+    blocks = [head]
+
+    for idx, c in enumerate(coupons, start=1):
+        lbl = sanitize_tg(c["label"])
+        lines = [
+            f"*#{idx} [{lbl}]* @ *{c['odds']:.2f}* | "
+            f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* -> *{c['potential_return']:.2f} PLN*"
+        ]
+        for leg in c["legs"]:
+            s_lbl = sanitize_tg(leg["sport_label"])
+            s_dt = leg["commence"].strftime("%d.%m %H:%M")
+            s_h = sanitize_tg(leg["home"])
+            s_a = sanitize_tg(leg["away"])
+            s_sel = sanitize_tg(leg["selection"])
+            s_bk = sanitize_tg(leg["bookmaker"])
+            lines.append(
+                f"- *{s_lbl}* `{s_dt}`\n"
+                f"  `{s_h} vs {s_a}`\n"
+                f"  Typ: *{s_sel}* @ *{leg['odds']:.2f}* "
+                f"(sr. `{leg['avg_odds']:.2f}`, {s_bk})"
+            )
+        blocks.append("\n".join(lines))
+
+    total_u = sum(c["units"] for c in coupons)
+    total_pln = sum(c["stake_pln"] for c in coupons)
+    blocks.append(
+        f"--------------------\n"
+        f"Kuponow: *{len(coupons)}* (*{ako_count}x AKO* + *{sng_count}x SINGIEL*) | "
+        f"Suma: *{total_u}j ({total_pln} PLN)*"
+    )
+    return "\n\n".join(blocks)
+
+
+def send_tg_message(text: str) -> None:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    for start in range(0, len(text), 3900):
+        chunk = text[start : start + 3900]
+        try:
+            res = requests.post(
+                url,
+                json={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "text": chunk,
+                    "parse_mode": "Markdown",
+                    "disable_web_page_preview": True,
+                },
+                timeout=25,
+            )
+            if res.status_code != 200:
+                requests.post(
+                    url,
+                    json={
+                        "chat_id": TELEGRAM_CHAT_ID,
+                        "text": chunk,
+                        "disable_web_page_preview": True,
+                    },
+                    timeout=25,
+                )
+        except Exception as exc:
+            log.warning("Blad wysylki na Telegram: %s", exc)
+
+
+def run_session(mode: str) -> None:
+    now = datetime.now(TZ)
+    skey = session_key_for(mode, now)
+    blocked = load_used_events(skey)
+    start_dt, end_dt = session_window(mode, now)
+
+    log.info(
+        "Sesja=%s okno=%s..%s min_leg=%.2f",
+        mode,
+        start_dt.strftime("%d.%m %H:%M"),
+        end_dt.strftime("%d.%m %H:%M"),
+        LEG_MIN_ODDS,
+    )
+
+    raw_sports = fetch_json("/sports", {"apiKey": ODDS_API_KEY, "all": "false"})
+    if isinstance(raw_sports, list):
+        sports = [s for s in raw_sports if isinstance(s, dict) and is_allowed_sport(s)]
+    else:
+        sports = []
+
+    strict_picks: List[Dict[str, Any]] = []
+    relaxed_picks: List[Dict[str, Any]] = []
+
+    for sp in sports:
+        skey_api = str(sp.get("key") or "").strip()
+        if not skey_api:
+            continue
+        evs = fetch_json(
+            f"/sports/{skey_api}/odds",
+            {
+                "apiKey": ODDS_API_KEY,
+                "regions": "eu,uk,us,au",
+                "markets": "h2h",
+                "oddsFormat": "decimal",
+            },
+        )
+        if isinstance(evs, list):
+            label = prettify_sport(sp)
+            strict_picks.extend(
+                extract_picks_from_events(evs, skey_api, label, start_dt, end_dt, blocked, strict=True)
+            )
+            relaxed_picks.extend(
+                extract_picks_from_events(evs, skey_api, label, start_dt, end_dt, blocked, strict=False)
+            )
+
+    picks = list(strict_picks)
+    if len(picks) < MIN_COUPONS_PER_SESSION * 3:
+        seen = {(p["event_id"], p["selection"]) for p in picks}
+        for p in relaxed_picks:
+            pair = (p["event_id"], p["selection"])
+            if pair not in seen:
+                seen.add(pair)
+                picks.append(p)
+
+    coupons, used = build_session_pack(picks, blocked)
+    send_tg_message(format_session_msg(mode, start_dt, end_dt, coupons))
+    if used:
+        save_used_events(skey, blocked | used)
+
+
+def current_mode(now_dt: datetime) -> str:
+    return "day" if DAY_DROP_HOUR <= now_dt.hour < NIGHT_DROP_HOUR else "night"
+
+
+def main() -> None:
+    log.info("Start BETCLIC_PRO_ENGINE (%s)", TZ)
+    if START_NOW:
+        try:
+            run_session(current_mode(datetime.now(TZ)))
+        except Exception as exc:
+            log.exception("Blad przy starcie: %s", exc)
+
+    schedule_slots = {
+        (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
+        (NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE): "night",
+    }
+    fired: Set[Tuple[int, int]] = set()
+    active_day = None
+
+    while True:
+        try:
+            now = datetime.now(TZ)
+            if now.date() != active_day:
+                fired.clear()
+                active_day = now.date()
+            slot = (now.hour, now.minute)
+            if slot in schedule_slots and slot not in fired:
+                fired.add(slot)
+                run_session(schedule_slots[slot])
+        except Exception as exc:
+            log.exception("Blad w petli glownej: %s", exc)
+        pytime.sleep(20)
+
+
+if __name__ == "__main__":
+    main()
