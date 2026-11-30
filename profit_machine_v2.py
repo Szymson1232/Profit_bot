@@ -32,15 +32,33 @@ DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
+# Domyslnie scisle okno od 04:30 do 20:00 w dniu 30/11/2026 (Europe/Warsaw).
+# Mozna nadpisac zmiennymi srodowiskowymi WINDOW_START_ISO / WINDOW_END_ISO.
+DEFAULT_WINDOW_START = "2026-11-30T04:30:00+01:00"
+DEFAULT_WINDOW_END = "2026-11-30T20:00:00+01:00"
+STRICT_FIXED_WINDOW = os.getenv("STRICT_FIXED_WINDOW", "true").strip().lower() in ("1", "true", "yes", "on")
+
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 
-MIN_COUPONS_PER_SESSION = 3
-MAX_COUPONS_PER_SESSION = 10
+MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
+MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = 1
 
-LEG_MIN_ODDS = 1.20
-LEG_MAX_ODDS = 2.45
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.20"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.45"))
+
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.50"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "6.20"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.95"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "11.00"))
+
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.65"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.60"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.04"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "54.0"))
+
+MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.75"))
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 CORE_SPORT_HINTS = (
@@ -75,8 +93,8 @@ def prettify_sport(sport: Dict[str, Any]) -> str:
     return title or str(sport.get("key") or "Sport").replace("_", " ").title()
 
 
-def session_key_for(mode: str, now_dt: datetime) -> str:
-    return f"{now_dt.date().isoformat()}_{mode}"
+def session_key_for(mode: str, start_dt: datetime, end_dt: datetime) -> str:
+    return f"{start_dt.strftime('%Y%m%d_%H%M')}_{end_dt.strftime('%Y%m%d_%H%M')}_{mode}"
 
 
 def load_used_events(sess_key: str) -> Set[str]:
@@ -126,6 +144,21 @@ def parse_dt(raw: Any) -> Optional[datetime]:
 
 
 def session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datetime]:
+    env_start = parse_dt(os.getenv("WINDOW_START_ISO", ""))
+    env_end = parse_dt(os.getenv("WINDOW_END_ISO", ""))
+    if env_start is not None and env_end is not None and env_end > env_start:
+        return env_start, env_end
+
+    fixed_start = parse_dt(DEFAULT_WINDOW_START)
+    fixed_end = parse_dt(DEFAULT_WINDOW_END)
+    if STRICT_FIXED_WINDOW and fixed_start is not None and fixed_end is not None:
+        # Gdy aktualny czas jest juz w trakcie lub po 04:30 w dniu 30/11/2026, trzymamy sztywny zakres 04:30..20:00
+        if now_dt <= fixed_end + timedelta(hours=4):
+            effective_start = max(fixed_start, now_dt - timedelta(minutes=15))
+            if effective_start < fixed_end:
+                return effective_start, fixed_end
+            return fixed_start, fixed_end
+
     start_dt = now_dt - timedelta(minutes=15)
     today_20 = now_dt.replace(
         hour=NIGHT_DROP_HOUR,
@@ -134,38 +167,43 @@ def session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datetime]:
         microsecond=0,
     )
     if mode == "day":
-        if now_dt < today_20:
-            end_dt = today_20
-        else:
-            end_dt = today_20 + timedelta(days=1)
+        end_dt = today_20 if now_dt < today_20 else (today_20 + timedelta(days=1))
         return start_dt, end_dt
 
     if now_dt < today_20:
         end_dt = today_20
     else:
-        noon_dt = now_dt.replace(hour=12, minute=0, second=0, microsecond=0)
-        end_dt = noon_dt + timedelta(days=1)
+        noon_next = now_dt.replace(hour=12, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        end_dt = noon_next
     return start_dt, end_dt
 
 
 def fetch_json(path: str, params: Dict[str, Any]) -> Any:
-    try:
-        url = f"{BASE_URL}{path}"
-        resp = requests.get(url, params=params, timeout=25)
-        if resp.status_code != 200:
+    for attempt in range(3):
+        try:
+            url = f"{BASE_URL}{path}"
+            resp = requests.get(url, params=params, timeout=25)
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                pytime.sleep(1.5 * (attempt + 1))
+                continue
             log.warning("API %s zwrocilo status %s", path, resp.status_code)
             return None
-        return resp.json()
-    except Exception as exc:
-        log.warning("Blad zadania %s: %s", path, exc)
-        return None
+        except Exception as exc:
+            if attempt < 2:
+                pytime.sleep(1.0 * (attempt + 1))
+                continue
+            log.warning("Blad zadania %s: %s", path, exc)
+            return None
+    return None
 
 
 def sport_priority_bonus(sport_key: str) -> float:
     low = sport_key.lower()
     if any(low.startswith(prefix) for prefix in CORE_SPORT_HINTS):
-        return 10.0
-    return 4.0
+        return 11.0
+    return 4.5
 
 
 def score_leg(best_odds: float, all_odds: List[float], sport_key: str) -> Dict[str, float]:
@@ -185,18 +223,18 @@ def score_leg(best_odds: float, all_odds: List[float], sport_key: str) -> Dict[s
 
     prob = (1.0 / best_odds) if best_odds > 0 else 0.0
     if best_odds <= 1.75:
-        fav_bonus = 12.0
+        fav_bonus = 14.0
     elif best_odds <= 2.05:
-        fav_bonus = 6.0
+        fav_bonus = 8.0
     else:
-        fav_bonus = 0.0
+        fav_bonus = 1.0
 
     shot_bonus = 10.0 if (best_odds >= 2.20 and edge >= 1.05) else 0.0
-    penalty = max(0.0, spread - 1.25) * 12.0
+    penalty = max(0.0, spread - 1.25) * 11.0
 
     raw_score = (
-        (prob * 105.0)
-        + (min(edge, 1.35) * 24.0)
+        (prob * 112.0)
+        + (min(edge, 1.35) * 25.0)
         + sport_priority_bonus(sport_key)
         + fav_bonus
         + shot_bonus
@@ -220,7 +258,7 @@ def extract_picks_from_events(
     strict: bool,
 ) -> List[Dict[str, Any]]:
     picks: List[Dict[str, Any]] = []
-    max_allowed = LEG_MAX_ODDS if strict else 3.60
+    max_allowed = LEG_MAX_ODDS if strict else SINGLE_MAX_ODDS
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -229,6 +267,7 @@ def extract_picks_from_events(
         if not eid or eid in blocked:
             continue
         dt = parse_dt(ev.get("commence_time"))
+        # Scisly filtr czasowy: tylko mecze w zadanym przedziale [start_dt, end_dt]
         if dt is None or not (start_dt <= dt <= end_dt):
             continue
         home = str(ev.get("home_team") or "").strip()
@@ -264,7 +303,7 @@ def extract_picks_from_events(
             if best_p < LEG_MIN_ODDS:
                 continue
             metrics = score_leg(best_p, [item[0] for item in entries], sport_key)
-            if strict and metrics["spread"] > 1.65:
+            if strict and metrics["spread"] > MAX_SUSPICIOUS_SPREAD:
                 continue
             picks.append({
                 "event_id": eid,
@@ -288,30 +327,31 @@ def extract_picks_from_events(
 def synergy_score(legs: List[Dict[str, Any]]) -> float:
     base = mean([leg["score"] for leg in legs])
     distinct_sports = len({leg["sport_key"] for leg in legs})
-    diversity_bonus = (distinct_sports - 1) * 3.0
+    diversity_bonus = (distinct_sports - 1) * 3.5
     return round(base + diversity_bonus, 2)
 
 
 def calc_units(ctype: str, odds: float, score: float, edge: float, spread: float) -> int:
-    if spread > 1.80:
+    # Mocne, stabilne stawkowanie 1j-4j pod szybki, bezpieczniejszy zysk na pewnych kuponach
+    if spread > 1.85:
         return 1
     if ctype == "AKO2":
-        if odds <= 2.95 and score >= 68.0:
+        if odds <= 3.20 and score >= 65.0:
             return 4
-        if odds <= 3.90 and score >= 62.0:
-            return 3
-        return 2 if score >= 54.0 else 1
-    if ctype == "AKO3":
-        if odds <= 4.20 and score >= 65.0:
-            return 4
-        if odds <= 5.50 and score >= 59.0:
+        if odds <= 4.30 and score >= 59.0:
             return 3
         return 2 if score >= 52.0 else 1
-    if edge >= 1.10 and score >= 64.0:
+    if ctype == "AKO3":
+        if odds <= 4.60 and score >= 63.0:
+            return 4
+        if odds <= 6.20 and score >= 57.0:
+            return 3
+        return 2 if score >= 50.0 else 1
+    if edge >= 1.09 and score >= 62.0:
         return 4
-    if edge >= 1.06 and score >= 58.0:
+    if edge >= 1.05 and score >= 56.0:
         return 3
-    return 2 if edge >= 1.04 else 1
+    return 2 if edge >= SINGLE_MIN_EDGE else 1
 
 
 def make_coupon(
@@ -352,9 +392,9 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
     single_candidates: List[Dict[str, Any]] = []
 
     pool = [p for p in ranked if LEG_MIN_ODDS <= p["odds"] <= LEG_MAX_ODDS]
-    for a, b in combinations(pool[:42], 2):
+    for a, b in combinations(pool[:44], 2):
         ako = round(a["odds"] * b["odds"], 2)
-        if 1.50 <= ako <= 6.00:
+        if AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS:
             c_score = synergy_score([a, b])
             c_edge = max(a["edge"], b["edge"])
             c_spread = max(a["spread"], b["spread"])
@@ -362,9 +402,9 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
                 make_coupon("AKO2", "AKO2", [a, b], ako, c_score, c_edge, c_spread)
             )
 
-    for a, b, c in combinations(pool[:34], 3):
+    for a, b, c in combinations(pool[:36], 3):
         ako = round(a["odds"] * b["odds"] * c["odds"], 2)
-        if 1.95 <= ako <= 10.50:
+        if AKO3_MIN_ODDS <= ako <= AKO3_MAX_ODDS:
             c_score = synergy_score([a, b, c])
             c_edge = max(a["edge"], b["edge"], c["edge"])
             c_spread = max(a["spread"], b["spread"], c["spread"])
@@ -373,18 +413,19 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
             )
 
     for p in ranked:
-        if 1.65 <= p["odds"] <= 3.60 and p["edge"] >= 1.04 and p["score"] >= 55.0:
-            single_candidates.append(
-                make_coupon(
-                    "SINGLE",
-                    "SINGIEL (BEZ PODATKU)",
-                    [p],
-                    p["odds"],
-                    p["score"],
-                    p["edge"],
-                    p["spread"],
+        if SINGLE_MIN_ODDS <= p["odds"] <= SINGLE_MAX_ODDS:
+            if p["edge"] >= SINGLE_MIN_EDGE and p["score"] >= SINGLE_MIN_HIT_SCORE:
+                single_candidates.append(
+                    make_coupon(
+                        "SINGLE",
+                        "SINGIEL (BEZ PODATKU)",
+                        [p],
+                        p["odds"],
+                        p["score"],
+                        p["edge"],
+                        p["spread"],
+                    )
                 )
-            )
 
     ako_candidates.sort(key=lambda item: (item["score"], -item["odds"]), reverse=True)
     single_candidates.sort(key=lambda item: (item["score"], item["edge"]), reverse=True)
@@ -420,7 +461,7 @@ def build_session_pack(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[
                 break
             ako = round(a["odds"] * b["odds"], 2)
             pair = {a["event_id"], b["event_id"]}
-            if ako >= 1.50 and not (pair & used):
+            if ako >= AKO2_MIN_ODDS and not (pair & used):
                 c_score = synergy_score([a, b])
                 c_edge = max(a["edge"], b["edge"])
                 c_spread = max(a["spread"], b["spread"])
@@ -450,13 +491,14 @@ def format_session_msg(
     dt_to = end_dt.strftime("%d.%m %H:%M")
     head = (
         f"*{tag} - BETCLIC PRO AKO (NO SOCCER)*\n"
-        f"Okno: `{dt_from}` - `{dt_to}` | Min `1.20+` | `1j = {UNIT_PLN} PLN`\n"
+        f"Okno: `{dt_from}` - `{dt_to}` | Min `1.20+` | `1j = {UNIT_PLN} PLN` (`1j-4j`)\n"
         f"--------------------"
     )
     if not coupons:
         return (
             f"{head}\n"
-            f"PASS - mniej niz `{MIN_COUPONS_PER_SESSION}` jakosciowe kupony `1.20+`."
+            f"PASS - brak co najmniej `{MIN_COUPONS_PER_SESSION}` jakosciowych kuponow `1.20+` "
+            f"w oknie `{dt_from}` - `{dt_to}`."
         )
 
     ako_count = sum(1 for c in coupons if c["type"] != "SINGLE")
@@ -527,9 +569,9 @@ def send_tg_message(text: str) -> None:
 
 def run_session(mode: str) -> None:
     now = datetime.now(TZ)
-    skey = session_key_for(mode, now)
-    blocked = load_used_events(skey)
     start_dt, end_dt = session_window(mode, now)
+    skey = session_key_for(mode, start_dt, end_dt)
+    blocked = load_used_events(skey)
 
     log.info(
         "Sesja=%s okno=%s..%s min_leg=%.2f",
