@@ -12,7 +12,7 @@ import requests
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("BETCLIC_PRO_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "64ea0f27d1bf2d4c4eeabf5e6b836be6").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "ed94037f04a7311a57319cf74b9a83bf").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
@@ -34,7 +34,6 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = 1
 
-# Każde zdarzenie min. 1.20 pod grę bez podatku
 LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.20"))
 LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.40"))
 
@@ -43,7 +42,6 @@ AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "5.50"))
 AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.95"))
 AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "9.50"))
 
-# 1 singiel na sesję z mocnym potencjałem / value (np. okolice 2.80+)
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.65"))
 SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.60"))
 SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.05"))
@@ -57,7 +55,6 @@ def is_allowed_sport(sport: Dict[str, Any]) -> bool:
     key = str(sport.get("key") or "").strip().lower()
     if not key or sport.get("active") is False:
         return False
-    # Gramy każdy sport oprócz piłki nożnej (oraz wyścigów konnych/chartów)
     excluded_prefixes = ("soccer", "horse_racing", "greyhound_racing")
     return not key.startswith(excluded_prefixes)
 
@@ -163,7 +160,6 @@ def score_leg_quality(best_odds: float, all_odds: List[float]) -> Dict[str, Any]
     spread = (max(all_odds) / min(all_odds)) if len(all_odds) >= 2 and min(all_odds) > 0 else 1.0
     implied_prob = (1.0 / best_odds) if best_odds > 0 else 0.0
 
-    # Łączymy wysoką trafność, przewagę nad rynkiem oraz dodatni impuls dla mocnych kursów z value
     strong_shot_bonus = 8.0 if (best_odds >= 2.30 and edge >= 1.06) else 0.0
     hit_score = round(
         (implied_prob * 92.0) + (min(edge, 1.35) * 24.0) + strong_shot_bonus - max(0.0, spread - 1.20) * 14.0,
@@ -267,7 +263,6 @@ def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, max_s
         if odds <= 3.80 and hit_score >= 58.0:
             return 3
         return 2 if hit_score >= 51.0 else 1
-    # Singiel z mocnym potencjałem / value
     if max_edge >= 1.12 and hit_score >= 60.0:
         return 3
     if max_edge >= SINGLE_MIN_EDGE:
@@ -351,7 +346,6 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     selected: List[Dict[str, Any]] = []
     used: Set[str] = set()
 
-    # 1. Najpierw najmocniejsze AKO2 i AKO3
     for c in ako_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION:
             break
@@ -359,7 +353,6 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             selected.append(c)
             used |= c["event_ids"]
 
-    # 2. Dokładamy dokładnie 1 singiel na sesję (jeśli jest warta strzału opcja z potencjałem)
     added_singles = 0
     for s in single_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
@@ -369,7 +362,6 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             used |= s["event_ids"]
             added_singles += 1
 
-    # 3. Dociągnięcie do minimum 3 kuponów na sesję z dostępnych pozycji 1.20+
     if len(selected) < MIN_COUPONS_PER_SESSION:
         remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and p["odds"] >= LEG_MIN_ODDS]
         for a, b in combinations(remaining[:35], 2):
@@ -434,97 +426,4 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
     parts.append(
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📊 Kuponów: *{len(coupons)}* (*{ako_cnt}x AKO* + *{sng_cnt}x SINGIEL*) | "
-        f"💰 Suma: *{total_u}j ({total_pln} PLN)*"
-    )
-    return "\n\n".join(parts)
-
-
-def send_tg(text: str) -> None:
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    for idx in range(0, len(text), 3900):
-        chunk = text[idx : idx + 3900]
-        try:
-            r = requests.post(
-                url,
-                json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "parse_mode": "Markdown", "disable_web_page_preview": True},
-                timeout=25,
-            )
-            if r.status_code != 200:
-                requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "disable_web_page_preview": True}, timeout=25)
-        except Exception as exc:
-            logger.warning("Błąd wysyłki na Telegram: %s", exc)
-
-
-def run_session(mode: str) -> None:
-    now = datetime.now(TZ)
-    sess_key = session_key_for(mode, now)
-    blocked = load_used_events(sess_key)
-
-    hours_ahead = DAY_WINDOW_HOURS if mode == "day" else NIGHT_WINDOW_HOURS
-    start_dt = now - timedelta(minutes=15)
-    end_dt = now + timedelta(hours=hours_ahead)
-
-    logger.info("Start sesji=%s okno=%s..%s min_leg=%.2f", mode, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), LEG_MIN_ODDS)
-    sports = fetch_sports()
-    all_picks: List[Dict[str, Any]] = []
-
-    for sp in sports:
-        key = str(sp.get("key") or "").strip()
-        if key:
-            all_picks.extend(extract_picks(fetch_odds(key), key, prettify_sport(sp), start_dt, end_dt, blocked, strict=True))
-
-    if len(all_picks) < MIN_COUPONS_PER_SESSION * 3:
-        seen = {(p["event_id"], p["selection"]) for p in all_picks}
-        for sp in sports:
-            key = str(sp.get("key") or "").strip()
-            if key:
-                for p in extract_picks(fetch_odds(key), key, prettify_sport(sp), start_dt, end_dt, blocked, strict=False):
-                    pair = (p["event_id"], p["selection"])
-                    if pair not in seen:
-                        seen.add(pair)
-                        all_picks.append(p)
-
-    coupons, used = compose_session_coupons(all_picks, blocked)
-    send_tg(format_session_msg(mode, start_dt, end_dt, coupons))
-    if used:
-        save_used_events(sess_key, blocked | used)
-
-
-def resolve_mode(now_dt: datetime) -> str:
-    return "day" if DAY_DROP_HOUR <= now_dt.hour < NIGHT_DROP_HOUR else "night"
-
-
-def main() -> None:
-    logger.info("Start silnika BETCLIC PRO ENGINE (%s)", TZ)
-    if START_NOW:
-        try:
-            run_session(resolve_mode(datetime.now(TZ)))
-        except Exception as exc:
-            logger.exception("Błąd przy skanie startowym: %s", exc)
-
-    schedule_map = {
-        (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
-        (NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE): "night",
-    }
-    fired: Set[Tuple[int, int]] = set()
-    last_day = None
-
-    while True:
-        try:
-            now = datetime.now(TZ)
-            if now.date() != last_day:
-                fired.clear()
-                last_day = now.date()
-            slot = (now.hour, now.minute)
-            if slot in schedule_map and slot not in fired:
-                fired.add(slot)
-                run_session(schedule_map[slot])
-        except Exception as exc:
-            logger.exception("Błąd w pętli harmonogramu: %s", exc)
-        pytime.sleep(20)
-
-
-if __name__ == "__main__":
-    main()
+        f"💰 Suma: *{total_u}j ({total_pln
