@@ -25,7 +25,7 @@ NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
 DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
-NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "16"))
+NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "18"))
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 
@@ -34,19 +34,19 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 
 LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.30"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.25"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.50"))
 
 AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.69"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.80"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "5.50"))
 AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.19"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "8.00"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "9.00"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.60"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "2.95"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.06"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "60.0"))
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.55"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.10"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.04"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "55.0"))
 
-MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.45"))
+MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.55"))
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 
@@ -154,7 +154,7 @@ def score_leg_quality(best_odds: float, all_odds: List[float]) -> Dict[str, Any]
     spread = (max(all_odds) / min(all_odds)) if len(all_odds) >= 2 and min(all_odds) > 0 else 1.0
     implied_prob = (1.0 / best_odds) if best_odds > 0 else 0.0
 
-    hit_score = round((implied_prob * 100.0) + (min(edge, 1.25) * 18.0) - max(0.0, spread - 1.15) * 20.0, 2)
+    hit_score = round((implied_prob * 100.0) + (min(edge, 1.25) * 18.0) - max(0.0, spread - 1.15) * 15.0, 2)
     return {
         "hit_score": hit_score,
         "edge": round(edge, 3),
@@ -244,16 +244,16 @@ def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, max_s
     if max_spread > MAX_SUSPICIOUS_SPREAD:
         return 1
     if ctype == "AKO2":
-        if odds <= 2.45 and hit_score >= 65.0:
+        if odds <= 2.45 and hit_score >= 64.0:
             return 4
-        if odds <= 3.20 and hit_score >= 59.0:
+        if odds <= 3.30 and hit_score >= 58.0:
+            return 3
+        return 2 if hit_score >= 52.0 else 1
+    if ctype == "AKO3":
+        if odds <= 3.60 and hit_score >= 60.0:
             return 3
         return 2 if hit_score >= 53.0 else 1
-    if ctype == "AKO3":
-        if odds <= 3.50 and hit_score >= 61.0:
-            return 3
-        return 2 if hit_score >= 54.0 else 1
-    if max_edge >= 1.12 and hit_score >= 68.0 and odds <= 2.35:
+    if max_edge >= 1.10 and hit_score >= 66.0 and odds <= 2.40:
         return 3
     if max_edge >= SINGLE_MIN_EDGE and hit_score >= SINGLE_MIN_HIT_SCORE:
         return 2
@@ -293,7 +293,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     single_candidates: List[Dict[str, Any]] = []
 
     ako_pool = [p for p in ranked if LEG_MIN_ODDS <= p["odds"] <= LEG_MAX_ODDS]
-    for a, b in combinations(ako_pool[:30], 2):
+    for a, b in combinations(ako_pool[:35], 2):
         ako = round(a["odds"] * b["odds"], 2)
         if AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS:
             ako_candidates.append(
@@ -308,7 +308,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
             )
 
-    for a, b, c in combinations(ako_pool[:24], 3):
+    for a, b, c in combinations(ako_pool[:28], 3):
         ako = round(a["odds"] * b["odds"] * c["odds"], 2)
         if AKO3_MIN_ODDS <= ako <= AKO3_MAX_ODDS:
             ako_candidates.append(
@@ -353,8 +353,8 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             added_singles += 1
 
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.40]
-        for a, b in combinations(remaining[:24], 2):
+        remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.60]
+        for a, b in combinations(remaining[:30], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
@@ -457,7 +457,7 @@ def run_session(mode: str) -> None:
         if key:
             all_picks.extend(extract_picks(fetch_odds(key), key, prettify_sport(sp), start_dt, end_dt, blocked, strict=True))
 
-    if len(all_picks) < MIN_COUPONS_PER_SESSION * 2:
+    if len(all_picks) < MIN_COUPONS_PER_SESSION * 3:
         seen = {(p["event_id"], p["selection"]) for p in all_picks}
         for sp in sports:
             key = str(sp.get("key") or "").strip()
