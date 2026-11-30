@@ -12,7 +12,7 @@ import requests
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("BETCLIC_AKO_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "24fe79590bb163272723f6ecbf58b530").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "64ea0f27d1bf2d4c4eeabf5e6b836be6").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
@@ -24,8 +24,8 @@ DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "20"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
-DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "16"))
-NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "14"))
+DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
+NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "16"))
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "betclic_session_events.json").strip()
 
@@ -33,21 +33,20 @@ UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 
-# Każde zdarzenie (noga / singiel) musi mieć min. 1.30
 LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.30"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.15"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.25"))
 
 AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.69"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.50"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.80"))
 AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.19"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "7.50"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "8.00"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.65"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "2.85"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.08"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "66.0"))
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.60"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "2.95"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.06"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "60.0"))
 
-MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.40"))
+MAX_SUSPICIOUS_SPREAD = float(os.getenv("MAX_SUSPICIOUS_SPREAD", "1.45"))
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 
@@ -245,16 +244,16 @@ def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, max_s
     if max_spread > MAX_SUSPICIOUS_SPREAD:
         return 1
     if ctype == "AKO2":
-        if odds <= 2.40 and hit_score >= 66.0:
+        if odds <= 2.45 and hit_score >= 65.0:
             return 4
-        if odds <= 3.10 and hit_score >= 60.0:
+        if odds <= 3.20 and hit_score >= 59.0:
+            return 3
+        return 2 if hit_score >= 53.0 else 1
+    if ctype == "AKO3":
+        if odds <= 3.50 and hit_score >= 61.0:
             return 3
         return 2 if hit_score >= 54.0 else 1
-    if ctype == "AKO3":
-        if odds <= 3.40 and hit_score >= 62.0:
-            return 3
-        return 2 if hit_score >= 55.0 else 1
-    if max_edge >= 1.12 and hit_score >= 70.0 and odds <= 2.30:
+    if max_edge >= 1.12 and hit_score >= 68.0 and odds <= 2.35:
         return 3
     if max_edge >= SINGLE_MIN_EDGE and hit_score >= SINGLE_MIN_HIT_SCORE:
         return 2
@@ -294,7 +293,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     single_candidates: List[Dict[str, Any]] = []
 
     ako_pool = [p for p in ranked if LEG_MIN_ODDS <= p["odds"] <= LEG_MAX_ODDS]
-    for a, b in combinations(ako_pool[:26], 2):
+    for a, b in combinations(ako_pool[:30], 2):
         ako = round(a["odds"] * b["odds"], 2)
         if AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS:
             ako_candidates.append(
@@ -309,7 +308,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
             )
 
-    for a, b, c in combinations(ako_pool[:22], 3):
+    for a, b, c in combinations(ako_pool[:24], 3):
         ako = round(a["odds"] * b["odds"] * c["odds"], 2)
         if AKO3_MIN_ODDS <= ako <= AKO3_MAX_ODDS:
             ako_candidates.append(
@@ -354,8 +353,8 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             added_singles += 1
 
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.30]
-        for a, b in combinations(remaining[:20], 2):
+        remaining = [p for p in ranked if p["event_id"] not in blocked and p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.40]
+        for a, b in combinations(remaining[:24], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
@@ -384,9 +383,8 @@ def clean_txt(val: Any) -> str:
     return "".join(ch for ch in str(val or "") if ch not in "*_`[")
 
 
-def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    base_title = "SESJA DZIEŃ (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
-    title = f"TEST — {base_title}" if test_run else base_title
+def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]]) -> str:
+    title = "SESJA DZIEŃ (07:00 PL)" if mode == "day" else "SESJA NOC (20:00 PL)"
     head = (
         f"🔥💎 *{title} — BETCLIC AKO & VALUE*\n"
         f"🕒 Okno: `{start_dt.strftime('%d.%m %H:%M')}` – `{end_dt.strftime('%d.%m %H:%M')}`\n"
@@ -441,7 +439,7 @@ def send_tg(text: str) -> None:
             logger.warning("Błąd wysyłki na Telegram: %s", exc)
 
 
-def run_session(mode: str, test_run: bool = False) -> None:
+def run_session(mode: str) -> None:
     now = datetime.now(TZ)
     sess_key = session_key_for(mode, now)
     blocked = load_used_events(sess_key)
@@ -450,7 +448,7 @@ def run_session(mode: str, test_run: bool = False) -> None:
     start_dt = now - timedelta(minutes=15)
     end_dt = now + timedelta(hours=hours_ahead)
 
-    logger.info("Start sesji=%s test=%s okno=%s..%s min_leg=%.2f", mode, test_run, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), LEG_MIN_ODDS)
+    logger.info("Start sesji=%s okno=%s..%s min_leg=%.2f", mode, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), LEG_MIN_ODDS)
     sports = fetch_sports()
     all_picks: List[Dict[str, Any]] = []
 
@@ -471,22 +469,18 @@ def run_session(mode: str, test_run: bool = False) -> None:
                         all_picks.append(p)
 
     coupons, used = compose_session_coupons(all_picks, blocked)
-    send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
+    send_tg(format_session_msg(mode, start_dt, end_dt, coupons))
     if used:
         save_used_events(sess_key, blocked | used)
-
-
-def resolve_mode(now_dt: datetime) -> str:
-    return "day" if DAY_DROP_HOUR <= now_dt.hour < NIGHT_DROP_HOUR else "night"
 
 
 def main() -> None:
     logger.info("Start silnika BETCLIC AKO ENGINE (%s)", TZ)
     if START_NOW:
         try:
-            run_session(resolve_mode(datetime.now(TZ)), test_run=True)
+            run_session("day")
         except Exception as exc:
-            logger.exception("Błąd przy skanie testowym na start: %s", exc)
+            logger.exception("Błąd przy starcie sesji dziennej: %s", exc)
 
     schedule_map = {
         (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
@@ -504,7 +498,7 @@ def main() -> None:
             slot = (now.hour, now.minute)
             if slot in schedule_map and slot not in fired:
                 fired.add(slot)
-                run_session(schedule_map[slot], test_run=False)
+                run_session(schedule_map[slot])
         except Exception as exc:
             logger.exception("Błąd w pętli harmonogramu: %s", exc)
         pytime.sleep(20)
