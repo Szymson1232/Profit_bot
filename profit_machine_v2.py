@@ -346,6 +346,12 @@ def extract_picks(
         dt = parse_dt(ev.get("commence_time"))
         if dt is None or not (start_dt <= dt <= end_dt):
             continue
+        if sport_key != "day_filter_bypass":
+            pass
+        # W sesji dziennej odrzucamy mecze w glebokiej nocy (poza przedzialem dziennym)
+        if end_dt.hour == int(os.getenv("DAY_EVENTS_END_HOUR", "21")) and end_dt.minute == 0:
+            if not (int(os.getenv("DAY_EVENTS_START_HOUR", "8")) <= dt.hour < int(os.getenv("DAY_EVENTS_END_HOUR", "21"))):
+                continue
         home = str(ev.get("home_team") or "").strip()
         away = str(ev.get("away_team") or "").strip()
         if not home or not away:
@@ -653,9 +659,25 @@ def run_session(mode: str, test_run: bool = False) -> None:
     sess_key = session_key_for(mode, now)
     blocked = load_used_events(sess_key)
 
-    hours_ahead = DAY_WINDOW_HOURS if mode == "day" else NIGHT_WINDOW_HOURS
-    start_dt = now - timedelta(minutes=15)
-    end_dt = now + timedelta(hours=hours_ahead)
+    day_start_hour = int(os.getenv("DAY_EVENTS_START_HOUR", "8"))
+    day_end_hour = int(os.getenv("DAY_EVENTS_END_HOUR", "21"))
+    night_end_hour = int(os.getenv("NIGHT_EVENTS_END_HOUR", "8"))
+    night_end_minute = int(os.getenv("NIGHT_EVENTS_END_MINUTE", "30"))
+
+    if mode == "day":
+        start_dt = now - timedelta(minutes=15)
+        day_cutoff = now.replace(hour=day_end_hour, minute=0, second=0, microsecond=0)
+        if now >= day_cutoff:
+            # Jesli testujemy po 21:00, bierzemy jutrzejsze okno dzienne
+            next_day = (now + timedelta(days=1)).date()
+            start_dt = datetime(next_day.year, next_day.month, next_day.day, day_start_hour, 0, tzinfo=TZ)
+            end_dt = datetime(next_day.year, next_day.month, next_day.day, day_end_hour, 0, tzinfo=TZ)
+        else:
+            end_dt = day_cutoff
+    else:
+        start_dt = now - timedelta(minutes=15)
+        next_day = (now + timedelta(days=1)).date()
+        end_dt = datetime(next_day.year, next_day.month, next_day.day, night_end_hour, night_end_minute, tzinfo=TZ)
 
     logger.info(
         "BENTLEY start sesji=%s test=%s okno=%s..%s kupony=%s..%s",
@@ -695,6 +717,20 @@ def run_session(mode: str, test_run: bool = False) -> None:
                     all_picks.append(p)
 
     coupons, used = compose_session_coupons(all_picks, blocked)
+    if not coupons and mode == "day":
+        same_day_end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+        if same_day_end > end_dt:
+            extra_picks: List[Dict[str, Any]] = []
+            for sp in sports:
+                key = str(sp.get("key") or "").strip()
+                if not key:
+                    continue
+                ev_list = cached_odds.get(key) or []
+                out_map = cached_injuries.get(key, {})
+                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), end_dt, same_day_end, blocked, out_map, strict=False))
+            if extra_picks:
+                end_dt = same_day_end
+                coupons, used = compose_session_coupons(all_picks + extra_picks, blocked)
     logger.info("BENTLEY wygenerowano kuponow: %s", len(coupons))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
