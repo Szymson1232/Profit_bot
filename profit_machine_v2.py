@@ -53,13 +53,13 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.05"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "5.50"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.08"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "3.20"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.20"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "15.00"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.30"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "25.00"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.35"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "6.50"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.50"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "11.00"))
 TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.10"))
 
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
@@ -691,9 +691,7 @@ def run_session(mode: str, test_run: bool = False) -> None:
 
     if mode == "day":
         start_dt = now - timedelta(minutes=15)
-        end_dt = now.replace(hour=day_end_hour, minute=day_end_minute, second=0, microsecond=0)
-        if end_dt <= start_dt:
-            end_dt = start_dt + timedelta(hours=12)
+        end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
     else:
         start_dt = now - timedelta(minutes=15)
         next_day = (now + timedelta(days=1)).date()
@@ -737,7 +735,25 @@ def run_session(mode: str, test_run: bool = False) -> None:
                     all_picks.append(p)
 
     coupons, used = compose_session_coupons(all_picks, blocked)
-    logger.info("BENTLEY wygenerowano kuponow: %s", len(coupons))
+    if len(coupons) < MIN_COUPONS_PER_SESSION:
+        ext_end = now + timedelta(hours=36)
+        extra_picks: List[Dict[str, Any]] = []
+        for sp in sports:
+            key = str(sp.get("key") or "").strip()
+            if not key:
+                continue
+            ev_list = cached_odds.get(key) or []
+            out_map = cached_injuries.get(key, {})
+            extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, ext_end, blocked, out_map, strict=False))
+        if extra_picks:
+            merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
+            for p in extra_picks:
+                merged_map.setdefault((p["event_id"], p["selection"]), p)
+            coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked)
+            if len(coupons_ext) > len(coupons):
+                coupons, used = coupons_ext, used_ext
+                end_dt = ext_end
+    logger.info("BENTLEY wygenerowano kuponow: %s (zrodlowych selekcji: %s)", len(coupons), len(all_picks))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
         save_used_events(sess_key, blocked | used)
