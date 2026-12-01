@@ -53,14 +53,14 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.05"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "4.50"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.38"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.75"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.25"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "12.00"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.35"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "20.00"))
-TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.10"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.85"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.50"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.15"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "6.50"))
+TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.20"))
 
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
 SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.20"))
@@ -381,8 +381,8 @@ def extract_picks(
                     price = o.get("price")
                     if name in sides and isinstance(price, (int, float)) and not isinstance(price, bool):
                         p = float(price)
-                        eff_min = 1.02 if not strict else LEG_MIN_ODDS
-                        eff_max = 8.00 if not strict else max_odds
+                        eff_min = LEG_MIN_ODDS
+                        eff_max = 3.20 if not strict else max_odds
                         if eff_min <= p <= eff_max:
                             sides[name].append((p, bm_name))
 
@@ -562,15 +562,15 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             used |= s["event_ids"]
             added_singles += 1
 
-    # Dociągamy kolejne unikalne pary AKO2 aż do MIN_COUPONS_PER_SESSION (min. 4 kupony), bez powtarzania event_id
+    # Dociągamy tylko pelnowartosciowe pary AKO2 >= AKO2_MIN_ODDS (min 1.85), zero drobnicy!
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        rem_pool = [p for p in ranked if p["event_id"] not in used]
+        rem_pool = [p for p in ranked if p["event_id"] not in used and p["odds"] >= LEG_MIN_ODDS]
         for a, b in combinations(rem_pool[:60], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
             pair_ids = {a["event_id"], b["event_id"]}
-            if len(pair_ids) == 2 and ako >= 1.15 and not (pair_ids & used):
+            if len(pair_ids) == 2 and AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS and not (pair_ids & used):
                 selected.append(
                     build_coupon(
                         "AKO2",
@@ -584,9 +584,9 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
                 used |= pair_ids
 
-    # Jeśli wciąż brakuje do MIN_COUPONS_PER_SESSION, dobieramy pojedyncze unikalne selekcje (zero powtórek meczów)
+    # Ewentualne pojedyncze uzupelnienie tylko powyzej 1.75 (zero 1.38 w singlu)
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        rem_pool = [p for p in ranked if p["event_id"] not in used]
+        rem_pool = [p for p in ranked if p["event_id"] not in used and p["odds"] >= 1.75]
         for p in rem_pool:
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
@@ -594,7 +594,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 selected.append(
                     build_coupon(
                         "SINGLE",
-                        "SINGLE / PICK",
+                        "SINGLE / VALUE",
                         [p],
                         p["odds"],
                         p["hit_score"],
