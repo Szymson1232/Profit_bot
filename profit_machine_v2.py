@@ -35,13 +35,13 @@ START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes
 BANKROLL_START_PLN = float(os.getenv("BANKROLL_START_PLN", "1000.0"))
 BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "2000.0"))
 
-DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "8"))
-DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "45"))
+DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "9"))
+DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "21"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "15"))
 
-DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "14"))
-NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "14"))
+DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
+NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "24"))
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "bentley_session_events.json").strip()
 
@@ -53,25 +53,25 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.32"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.15"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.22"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.35"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.95"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.20"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.00"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "6.40"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.85"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.60"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.90"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "7.20"))
 TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.10"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "2.00"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.10"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.10"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "64.0"))
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.20"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.06"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "56.0"))
 
-SUSPICIOUS_SPREAD_ALERT = float(os.getenv("SUSPICIOUS_SPREAD_ALERT", "1.22"))
-MAX_ALLOWED_SPREAD = float(os.getenv("MAX_ALLOWED_SPREAD", "1.45"))
+SUSPICIOUS_SPREAD_ALERT = float(os.getenv("SUSPICIOUS_SPREAD_ALERT", "1.18"))
+MAX_ALLOWED_SPREAD = float(os.getenv("MAX_ALLOWED_SPREAD", "1.65"))
 BASE_URL = "https://api.the-odds-api.com/v4"
 
-CORE_SPORTS = {
+EXPERT_LEAGUES = {
     "basketball_nba",
     "basketball_euroleague",
     "basketball_ncaab",
@@ -83,14 +83,36 @@ CORE_SPORTS = {
     "icehockey_finland_liiga",
     "icehockey_czech_extraleague",
     "icehockey_germany_del",
+    "icehockey_norway_elitehockey",
+    "icehockey_poland_phl",
     "americanfootball_nfl",
     "americanfootball_ncaaf",
 }
+
+ALLOWED_PREFIXES = (
+    "americanfootball_",
+    "icehockey_",
+    "basketball_",
+    "tennis_",
+    "esports_",
+    "baseball_",
+)
+
+ALLOWED_GROUPS = (
+    "american football",
+    "ice hockey",
+    "basketball",
+    "tennis",
+    "esports",
+    "e-sports",
+    "baseball",
+)
 
 ESPN_INJURY_ENDPOINTS: Dict[str, str] = {
     "basketball_nba": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries",
     "icehockey_nhl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries",
     "americanfootball_nfl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries",
+    "baseball_mlb": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/injuries",
 }
 
 
@@ -100,14 +122,17 @@ def is_allowed_sport(sport: Dict[str, Any]) -> bool:
     title = str(sport.get("title") or "").strip().lower()
     if not key or sport.get("active") is False:
         return False
-    if key.startswith(("horse_racing", "greyhound_racing")):
+    if (
+        "soccer" in key
+        or "soccer" in group
+        or "soccer" in title
+        or ("football" in group and "american" not in group and "australian" not in group)
+        or key.startswith(("horse_racing", "greyhound_racing", "aussierules_"))
+    ):
         return False
-    if "soccer" in key or "soccer" in group or "soccer" in title:
-        return False
-    if key in CORE_SPORTS:
+    if key.startswith(ALLOWED_PREFIXES):
         return True
-    allowed_groups = ("basketball", "ice hockey", "american football")
-    return any(g in group or g in title or g.replace(" ", "") in key for g in allowed_groups)
+    return any(g in group or g in title for g in ALLOWED_GROUPS)
 
 
 def prettify_sport(sport: Dict[str, Any]) -> str:
@@ -165,11 +190,6 @@ def norm_team(name: str) -> str:
 
 
 def fetch_espn_out_players(sport_key: str) -> Dict[str, List[str]]:
-    """
-    Pobiera oficjalne raporty kontuzji z publicznego API ESPN (NBA / NHL / NFL)
-    i zwraca mape {znormalizowana_nazwa_druzyny: [lista zawodnikow OUT / IR / Doubtful]}.
-    W razie braku danych zwraca pusty slownik (nigdy nie blokuje skanu).
-    """
     url = ESPN_INJURY_ENDPOINTS.get(sport_key.lower())
     if not url:
         return {}
@@ -222,7 +242,7 @@ def match_team_absences(team_name: str, out_map: Dict[str, List[str]]) -> List[s
 
 
 def fetch_sports() -> List[Dict[str, Any]]:
-    logger.info("BENTLEY: Pobieram aktywne ligi (KOSZ / HOKEJ / FUTBOL AMERYKANSKI, NO SOCCER)...")
+    logger.info("BENTLEY: Pobieram WSZYSTKIE aktywne ligi (NFL/NCAA, Hokej, Kosz, Tenis, Esport, Baseball | NO SOCCER)...")
     try:
         r = requests.get(f"{BASE_URL}/sports", params={"apiKey": ODDS_API_KEY, "all": "false"}, timeout=20)
         logger.info("Lista sportow: status=%s, remaining=%s", r.status_code, r.headers.get("x-requests-remaining", "?"))
@@ -231,8 +251,8 @@ def fetch_sports() -> List[Dict[str, Any]]:
             return []
         data = r.json()
         allowed = [s for s in data if isinstance(s, dict) and is_allowed_sport(s)] if isinstance(data, list) else []
-        allowed.sort(key=lambda s: (0 if str(s.get("key") or "").lower() in CORE_SPORTS else 1, str(s.get("title") or "")))
-        logger.info("Aktywnych lig po filtrze: %s", len(allowed))
+        allowed.sort(key=lambda s: (0 if str(s.get("key") or "").lower() in EXPERT_LEAGUES else 1, str(s.get("key") or "")))
+        logger.info("Aktywnych lig ze wszystkich 6 dyscyplin (NO SOCCER): %s -> %s", len(allowed), [s.get("key") for s in allowed])
         return allowed
     except Exception as exc:
         logger.warning("Wyjatek listy sportow: %s", exc)
@@ -263,7 +283,7 @@ def fetch_odds(sport_key: str) -> List[Dict[str, Any]]:
 def score_leg_quality(
     best_odds: float,
     all_odds: List[float],
-    is_core: bool,
+    is_expert: bool,
     opp_out_count: int,
     own_out_count: int,
 ) -> Dict[str, Any]:
@@ -278,19 +298,18 @@ def score_leg_quality(
     edge = (best_odds / ref) if ref > 0 else 1.0
     spread = (max(all_odds) / min(all_odds)) if len(all_odds) >= 2 and min(all_odds) > 0 else 1.0
     implied_prob = (1.0 / best_odds) if best_odds > 0 else 0.0
-    core_bonus = 3.5 if is_core else 0.0
-    discrepancy_flag = spread >= SUSPICIOUS_SPREAD_ALERT and edge >= 1.05
+    expert_bonus = 3.0 if is_expert else 0.0
+    discrepancy_flag = spread >= SUSPICIOUS_SPREAD_ALERT and edge >= 1.03
 
-    # Wiarygodny impuls kadrowy: tylko gdy rywal ma potwierdzone absencje OUT/IR, a nasz zespol nie jest bardziej zdziesiatkowany
     roster_net = opp_out_count - own_out_count
     roster_bonus = min(6.0, max(-4.0, roster_net * 1.25)) if (opp_out_count > 0 or own_out_count > 0) else 0.0
 
     hit_score = round(
         (implied_prob * 100.0)
-        + (min(edge, 1.30) * 19.0)
-        + core_bonus
+        + (min(edge, 1.35) * 20.0)
+        + expert_bonus
         + roster_bonus
-        - max(0.0, spread - 1.25) * 18.0,
+        - max(0.0, spread - 1.30) * 16.0,
         2,
     )
     return {
@@ -315,7 +334,7 @@ def extract_picks(
     strict: bool = True,
 ) -> List[Dict[str, Any]]:
     picks: List[Dict[str, Any]] = []
-    is_core = sport_key.lower() in CORE_SPORTS
+    is_expert = sport_key.lower() in EXPERT_LEAGUES
     max_odds = LEG_MAX_ODDS if strict else SINGLE_MAX_ODDS
 
     for ev in events:
@@ -363,7 +382,7 @@ def extract_picks(
             opp_out = away_out if sel == home else home_out
             opp_name = away if sel == home else home
 
-            info = score_leg_quality(best_p, [x[0] for x in entries], is_core, len(opp_out), len(own_out))
+            info = score_leg_quality(best_p, [x[0] for x in entries], is_expert, len(opp_out), len(own_out))
             if strict and info["spread"] > MAX_ALLOWED_SPREAD:
                 continue
 
@@ -389,7 +408,7 @@ def extract_picks(
                 "hit_score": info["hit_score"],
                 "discrepancy_flag": info["discrepancy_flag"],
                 "roster_note": roster_note,
-                "is_core": is_core,
+                "is_expert": is_expert,
             })
 
     return picks
@@ -397,22 +416,22 @@ def extract_picks(
 
 def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, has_discrepancy: bool) -> int:
     if ctype == "AKO2":
-        if hit_score >= 66.0 and odds <= 2.75:
+        if hit_score >= 65.0 and odds <= 2.85:
             return 5
-        if hit_score >= 61.0 and odds <= 3.15:
+        if hit_score >= 60.0 and odds <= 3.25:
             return 4
-        if hit_score >= 56.0:
+        if hit_score >= 54.0:
             return 3
         return 2
     if ctype == "AKO3":
-        if hit_score >= 61.0 and odds <= 3.40:
+        if hit_score >= 60.0 and odds <= 3.50:
             return 4
-        if hit_score >= 55.0:
+        if hit_score >= 53.0:
             return 3
         return 2
-    if has_discrepancy and max_edge >= 1.14 and hit_score >= 68.0:
+    if has_discrepancy and max_edge >= 1.12 and hit_score >= 64.0:
         return 4
-    if max_edge >= 1.12 and hit_score >= 66.0:
+    if max_edge >= 1.09 and hit_score >= 60.0:
         return 3
     return 2
 
@@ -457,8 +476,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     ako_candidates: List[Dict[str, Any]] = []
     single_candidates: List[Dict[str, Any]] = []
 
-    # Dozwolone 2 lub 3 zdarzenia z tej samej ligi i w tym samym czasie (tylko rozne mecze: a['event_id'] != b['event_id'])
-    for a, b in combinations(ako_pool[:30], 2):
+    for a, b in combinations(ako_pool[:40], 2):
         if a["event_id"] == b["event_id"]:
             continue
         ako = round(a["odds"] * b["odds"], 2)
@@ -475,7 +493,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
             )
 
-    for a, b, c in combinations(ako_pool[:24], 3):
+    for a, b, c in combinations(ako_pool[:30], 3):
         if len({a["event_id"], b["event_id"], c["event_id"]}) < 3:
             continue
         ako = round(a["odds"] * b["odds"] * c["odds"], 2)
@@ -495,7 +513,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     for p in ranked:
         implied_real = min(92.0, round((1.0 / p["odds"]) * 100.0 * p["edge"], 1))
         if SINGLE_MIN_ODDS <= p["odds"] <= SINGLE_MAX_ODDS:
-            if p["edge"] >= SINGLE_MIN_EDGE and p["hit_score"] >= SINGLE_MIN_HIT_SCORE and implied_real >= 52.0:
+            if p["edge"] >= SINGLE_MIN_EDGE and p["hit_score"] >= SINGLE_MIN_HIT_SCORE and implied_real >= 45.0:
                 single_candidates.append(
                     build_coupon(
                         "SINGLE",
@@ -531,13 +549,13 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
             added_singles += 1
 
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        fallback_pool = [p for p in ranked if p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.45]
-        for a, b in combinations(fallback_pool[:26], 2):
+        fallback_pool = [p for p in ranked if p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.65]
+        for a, b in combinations(fallback_pool[:32], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
             pair_ids = {a["event_id"], b["event_id"]}
-            if len(pair_ids) == 2 and ako >= AKO2_MIN_ODDS and not (pair_ids & used):
+            if len(pair_ids) == 2 and ako >= 1.75 and not (pair_ids & used):
                 selected.append(
                     build_coupon(
                         "AKO2",
@@ -562,12 +580,12 @@ def clean_txt(val: Any) -> str:
 
 
 def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    slot_label = "08:45 RANO/WIECZOR" if mode == "day" else "21:15 NOC"
-    prefix = "TEST DROP - " if test_run else ""
+    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "21:15 NOC"
+    prefix = "TEST #0 - " if test_run else ""
     head = (
         f"*{prefix}BENTLEY x VOULGARIS [{slot_label} PL]*\n"
         f"Bankroll: `{BANKROLL_START_PLN:.0f} PLN` -> Goal: `{BANKROLL_GOAL_PLN:.0f} PLN` | `1j = {UNIT_PLN} PLN` (`1j-5j`)\n"
-        f"Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}` | Kosz / Hokej / NFL-NCAA (NO SOCCER)\n"
+        f"Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}` | NFL/NCAA, Hokej, Kosz, Tenis, Esport, Baseball (NO SOCCER)\n"
         f"--------------------"
     )
     if not coupons:
@@ -577,7 +595,7 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
     sng_cnt = len(coupons) - ako_cnt
     parts = [head]
 
-    for idx, c in enumerate(coupons, start=1):
+    for idx, c in enumerate(coupons, start=0):
         tag = f"{clean_txt(c['label'])}"
         if c.get("has_discrepancy"):
             tag += " | ROZSTAW/GIEŁDA ALERT"
@@ -694,7 +712,7 @@ def main() -> None:
     )
     if START_NOW:
         try:
-            run_session(resolve_mode(datetime.now(TZ)), test_run=True)
+            run_session("day", test_run=True)
         except Exception as exc:
             logger.exception("Blad testowego dropu na start: %s", exc)
 
