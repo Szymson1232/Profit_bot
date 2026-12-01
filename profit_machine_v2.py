@@ -49,17 +49,17 @@ UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 MIN_UNITS = 1
 MAX_UNITS = 5
 
-MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
+MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.12"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "3.60"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.05"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "5.50"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.45"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "8.50"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.55"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "14.00"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.20"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "15.00"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.30"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "25.00"))
 TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.10"))
 
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
@@ -148,16 +148,20 @@ def session_key_for(mode: str, now_dt: datetime) -> str:
 
 
 def load_used_events(sess_key: str) -> Set[str]:
+    used: Set[str] = set()
     if not os.path.exists(STATE_FILE):
-        return set()
+        return used
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict) and data.get("session") == sess_key and isinstance(data.get("used_ids"), list):
-            return {str(x) for x in data["used_ids"] if x}
+        if isinstance(data, dict):
+            if isinstance(data.get("all_used_ids"), list):
+                used.update(str(x) for x in data["all_used_ids"] if x)
+            if isinstance(data.get("used_ids"), list):
+                used.update(str(x) for x in data["used_ids"] if x)
     except Exception as exc:
         logger.warning("Blad odczytu stanu sesji: %s", exc)
-    return set()
+    return used
 
 
 def save_used_events(sess_key: str, used_ids: Set[str]) -> None:
@@ -165,9 +169,11 @@ def save_used_events(sess_key: str, used_ids: Set[str]) -> None:
         d = os.path.dirname(STATE_FILE)
         if d:
             os.makedirs(d, exist_ok=True)
+        existing = load_used_events(sess_key)
+        merged = sorted(existing | set(used_ids))[-2000:]
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"session": sess_key, "used_ids": sorted(used_ids)}, f, ensure_ascii=False, indent=2)
+            json.dump({"session": sess_key, "used_ids": sorted(used_ids), "all_used_ids": merged}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, STATE_FILE)
     except Exception as exc:
         logger.warning("Blad zapisu stanu sesji: %s", exc)
@@ -479,7 +485,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     ako_candidates: List[Dict[str, Any]] = []
     single_candidates: List[Dict[str, Any]] = []
 
-    for a, b in combinations(ako_pool[:40], 2):
+    for a, b in combinations(ako_pool[:60], 2):
         if a["event_id"] == b["event_id"]:
             continue
         ako = round(a["odds"] * b["odds"], 2)
@@ -496,7 +502,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
             )
 
-    for a, b, c in combinations(ako_pool[:30], 3):
+    for a, b, c in combinations(ako_pool[:40], 3):
         if len({a["event_id"], b["event_id"], c["event_id"]}) < 3:
             continue
         ako = round(a["odds"] * b["odds"] * c["odds"], 2)
@@ -516,7 +522,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     for p in ranked:
         implied_real = min(92.0, round((1.0 / p["odds"]) * 100.0 * p["edge"], 1))
         if SINGLE_MIN_ODDS <= p["odds"] <= SINGLE_MAX_ODDS:
-            if p["edge"] >= SINGLE_MIN_EDGE and p["hit_score"] >= SINGLE_MIN_HIT_SCORE and implied_real >= 45.0:
+            if p["edge"] >= 1.01 and p["hit_score"] >= 40.0 and implied_real >= 30.0:
                 single_candidates.append(
                     build_coupon(
                         "SINGLE",
@@ -544,21 +550,22 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
 
     added_singles = 0
     for s in single_candidates:
-        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
+        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= 2:
             break
         if not (s["event_ids"] & used):
             selected.append(s)
             used |= s["event_ids"]
             added_singles += 1
 
+    # Dociągamy kolejne unikalne pary AKO2 aż do MIN_COUPONS_PER_SESSION (min. 4 kupony), bez powtarzania event_id
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        fallback_pool = [p for p in ranked if p["event_id"] not in used and LEG_MIN_ODDS <= p["odds"] <= 2.65]
-        for a, b in combinations(fallback_pool[:32], 2):
+        rem_pool = [p for p in ranked if p["event_id"] not in used]
+        for a, b in combinations(rem_pool[:60], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
             ako = round(a["odds"] * b["odds"], 2)
             pair_ids = {a["event_id"], b["event_id"]}
-            if len(pair_ids) == 2 and ako >= 1.75 and not (pair_ids & used):
+            if len(pair_ids) == 2 and ako >= 1.15 and not (pair_ids & used):
                 selected.append(
                     build_coupon(
                         "AKO2",
@@ -572,41 +579,25 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
                 used |= pair_ids
 
-    if not selected:
+    # Jeśli wciąż brakuje do MIN_COUPONS_PER_SESSION, dobieramy pojedyncze unikalne selekcje (zero powtórek meczów)
+    if len(selected) < MIN_COUPONS_PER_SESSION:
         rem_pool = [p for p in ranked if p["event_id"] not in used]
-        for a, b in combinations(rem_pool[:40], 2):
+        for p in rem_pool:
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
-            ako = round(a["odds"] * b["odds"], 2)
-            pair_ids = {a["event_id"], b["event_id"]}
-            if len(pair_ids) == 2 and ako >= 1.25 and not (pair_ids & used):
+            if p["event_id"] not in used:
                 selected.append(
                     build_coupon(
-                        "AKO2",
-                        "AKO2",
-                        [a, b],
-                        ako,
-                        round(mean([a["hit_score"], b["hit_score"]]), 1),
-                        max(a["edge"], b["edge"]),
-                        bool(a["discrepancy_flag"] or b["discrepancy_flag"]),
+                        "SINGLE",
+                        "SINGLE / PICK",
+                        [p],
+                        p["odds"],
+                        p["hit_score"],
+                        p["edge"],
+                        bool(p["discrepancy_flag"]),
                     )
                 )
-                used |= pair_ids
-        if not selected:
-            for p in rem_pool[:MAX_COUPONS_PER_SESSION]:
-                if p["event_id"] not in used:
-                    selected.append(
-                        build_coupon(
-                            "SINGLE",
-                            "SINGLE / PICK",
-                            [p],
-                            p["odds"],
-                            p["hit_score"],
-                            p["edge"],
-                            bool(p["discrepancy_flag"]),
-                        )
-                    )
-                    used.add(p["event_id"])
+                used.add(p["event_id"])
 
     if not selected:
         return [], set()
