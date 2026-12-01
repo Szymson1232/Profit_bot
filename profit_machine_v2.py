@@ -38,7 +38,7 @@ BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "2000.0"))
 DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "9"))
 DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "21"))
-NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "15"))
+NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "30"))
 
 DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
 NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "24"))
@@ -572,7 +572,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
                 used |= pair_ids
 
-    if len(selected) < MIN_COUPONS_PER_SESSION:
+    if not selected:
         rem_pool = [p for p in ranked if p["event_id"] not in used]
         for a, b in combinations(rem_pool[:40], 2):
             if len(selected) >= MIN_COUPONS_PER_SESSION:
@@ -592,22 +592,21 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                     )
                 )
                 used |= pair_ids
-        for p in rem_pool:
-            if len(selected) >= MIN_COUPONS_PER_SESSION:
-                break
-            if p["event_id"] not in used:
-                selected.append(
-                    build_coupon(
-                        "SINGLE",
-                        "AKO2 / PICK",
-                        [p],
-                        p["odds"],
-                        p["hit_score"],
-                        p["edge"],
-                        bool(p["discrepancy_flag"]),
+        if not selected:
+            for p in rem_pool[:MAX_COUPONS_PER_SESSION]:
+                if p["event_id"] not in used:
+                    selected.append(
+                        build_coupon(
+                            "SINGLE",
+                            "SINGLE / PICK",
+                            [p],
+                            p["odds"],
+                            p["hit_score"],
+                            p["edge"],
+                            bool(p["discrepancy_flag"]),
+                        )
                     )
-                )
-                used.add(p["event_id"])
+                    used.add(p["event_id"])
 
     if not selected:
         return [], set()
@@ -620,7 +619,7 @@ def clean_txt(val: Any) -> str:
 
 
 def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "21:15 NOC"
+    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "21:30 NOC"
     prefix = "TEST #0 - " if test_run else ""
     head = (
         f"*{prefix}BENTLEY x VOULGARIS [{slot_label} PL]*\n"
@@ -695,12 +694,15 @@ def run_session(mode: str, test_run: bool = False) -> None:
 
     day_start_hour = int(os.getenv("DAY_EVENTS_START_HOUR", "8"))
     day_end_hour = int(os.getenv("DAY_EVENTS_END_HOUR", "21"))
+    day_end_minute = int(os.getenv("DAY_EVENTS_END_MINUTE", "30"))
     night_end_hour = int(os.getenv("NIGHT_EVENTS_END_HOUR", "8"))
     night_end_minute = int(os.getenv("NIGHT_EVENTS_END_MINUTE", "30"))
 
     if mode == "day":
         start_dt = now - timedelta(minutes=15)
-        end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
+        end_dt = now.replace(hour=day_end_hour, minute=day_end_minute, second=0, microsecond=0)
+        if end_dt <= start_dt:
+            end_dt = start_dt + timedelta(hours=12)
     else:
         start_dt = now - timedelta(minutes=15)
         next_day = (now + timedelta(days=1)).date()
@@ -744,22 +746,6 @@ def run_session(mode: str, test_run: bool = False) -> None:
                     all_picks.append(p)
 
     coupons, used = compose_session_coupons(all_picks, blocked)
-    if not coupons:
-        wide_end = now + timedelta(hours=24)
-        extra_picks: List[Dict[str, Any]] = []
-        for sp in sports:
-            key = str(sp.get("key") or "").strip()
-            if not key:
-                continue
-            ev_list = cached_odds.get(key) or []
-            out_map = cached_injuries.get(key, {})
-            extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, wide_end, blocked, out_map, strict=False))
-        if extra_picks:
-            end_dt = wide_end
-            merged = { (p["event_id"], p["selection"]): p for p in all_picks }
-            for p in extra_picks:
-                merged.setdefault((p["event_id"], p["selection"]), p)
-            coupons, used = compose_session_coupons(list(merged.values()), blocked)
     logger.info("BENTLEY wygenerowano kuponow: %s", len(coupons))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
