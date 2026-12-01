@@ -25,7 +25,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("BENTLEY_VOULGARIS_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "b178ae0304b238eb8d085efa988f8611").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "a4d72fd5362e84904f1267c0c7ecb3a6").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
@@ -37,8 +37,8 @@ BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "2000.0"))
 
 DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "9"))
 DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
-NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "21"))
-NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "30"))
+NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "22"))
+NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
 DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
 NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "24"))
@@ -53,13 +53,13 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.08"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "3.20"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.05"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "4.50"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.35"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "6.50"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.50"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "11.00"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.25"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "12.00"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.35"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "20.00"))
 TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.10"))
 
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
@@ -278,9 +278,12 @@ def fetch_odds(sport_key: str) -> List[Dict[str, Any]]:
             timeout=20,
         )
         if r.status_code != 200:
+            logger.warning("Odds API %s -> status=%s body=%s", sport_key, r.status_code, r.text[:160])
             return []
         data = r.json()
-        return data if isinstance(data, list) else []
+        events = data if isinstance(data, list) else []
+        logger.info("Odds API %s -> eventow=%s (remaining=%s)", sport_key, len(events), r.headers.get("x-requests-remaining", "?"))
+        return events
     except Exception as exc:
         logger.warning("Blad kursow %s: %s", sport_key, exc)
         return []
@@ -378,7 +381,9 @@ def extract_picks(
                     price = o.get("price")
                     if name in sides and isinstance(price, (int, float)) and not isinstance(price, bool):
                         p = float(price)
-                        if LEG_MIN_ODDS <= p <= max_odds:
+                        eff_min = 1.02 if not strict else LEG_MIN_ODDS
+                        eff_max = 8.00 if not strict else max_odds
+                        if eff_min <= p <= eff_max:
                             sides[name].append((p, bm_name))
 
         for sel, entries in sides.items():
@@ -610,7 +615,7 @@ def clean_txt(val: Any) -> str:
 
 
 def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "21:30 NOC"
+    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "22:00 NOC"
     prefix = "TEST #0 - " if test_run else ""
     head = (
         f"*{prefix}BENTLEY x VOULGARIS [{slot_label} PL]*\n"
@@ -690,12 +695,12 @@ def run_session(mode: str, test_run: bool = False) -> None:
     night_end_minute = int(os.getenv("NIGHT_EVENTS_END_MINUTE", "30"))
 
     if mode == "day":
-        start_dt = now - timedelta(minutes=15)
+        # Bierzemy okno od teraz do konca dzisiejszego dnia (23:59), a przy brakach rozciągamy dalej w run_session
+        start_dt = now - timedelta(minutes=30)
         end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
     else:
-        start_dt = now - timedelta(minutes=15)
-        next_day = (now + timedelta(days=1)).date()
-        end_dt = datetime(next_day.year, next_day.month, next_day.day, night_end_hour, night_end_minute, tzinfo=TZ)
+        start_dt = now - timedelta(hours=2)
+        end_dt = now + timedelta(hours=48)
 
     logger.info(
         "BENTLEY start sesji=%s test=%s okno=%s..%s kupony=%s..%s",
@@ -736,23 +741,46 @@ def run_session(mode: str, test_run: bool = False) -> None:
 
     coupons, used = compose_session_coupons(all_picks, blocked)
     if len(coupons) < MIN_COUPONS_PER_SESSION:
-        ext_end = now + timedelta(hours=36)
-        extra_picks: List[Dict[str, Any]] = []
+        for span_hours in (24, 48, 72, 120):
+            ext_start = now - timedelta(hours=6)
+            ext_end = now + timedelta(hours=span_hours)
+            extra_picks: List[Dict[str, Any]] = []
+            for sp in sports:
+                key = str(sp.get("key") or "").strip()
+                if not key:
+                    continue
+                ev_list = cached_odds.get(key) or []
+                out_map = cached_injuries.get(key, {})
+                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), ext_start, ext_end, blocked, out_map, strict=False))
+            if extra_picks:
+                merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
+                for p in extra_picks:
+                    merged_map.setdefault((p["event_id"], p["selection"]), p)
+                coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked)
+                if len(coupons_ext) > len(coupons):
+                    coupons, used = coupons_ext, used_ext
+                    start_dt, end_dt = ext_start, ext_end
+                if len(coupons) >= MIN_COUPONS_PER_SESSION:
+                    break
+
+    # Jesli wczesniejsze zapisane `blocked` zablokowaly zbyt wiele meczow i nadal mamy < 4 kuponow,
+    # probujemy zlozyc kupony z aktualnej puli z zachowaniem unikalnosci w samej paczce
+    if len(coupons) < MIN_COUPONS_PER_SESSION:
+        all_candidates: List[Dict[str, Any]] = []
+        broad_start = now - timedelta(hours=12)
+        broad_end = now + timedelta(hours=120)
         for sp in sports:
             key = str(sp.get("key") or "").strip()
             if not key:
                 continue
             ev_list = cached_odds.get(key) or []
             out_map = cached_injuries.get(key, {})
-            extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, ext_end, blocked, out_map, strict=False))
-        if extra_picks:
-            merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
-            for p in extra_picks:
-                merged_map.setdefault((p["event_id"], p["selection"]), p)
-            coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked)
-            if len(coupons_ext) > len(coupons):
-                coupons, used = coupons_ext, used_ext
-                end_dt = ext_end
+            all_candidates.extend(extract_picks(ev_list, key, prettify_sport(sp), broad_start, broad_end, set(), out_map, strict=False))
+        if all_candidates:
+            coupons_unblocked, used_unblocked = compose_session_coupons(all_candidates, set())
+            if len(coupons_unblocked) > len(coupons):
+                coupons, used = coupons_unblocked, used_unblocked
+                start_dt, end_dt = broad_start, broad_end
     logger.info("BENTLEY wygenerowano kuponow: %s (zrodlowych selekcji: %s)", len(coupons), len(all_picks))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
@@ -770,7 +798,7 @@ def main() -> None:
     )
     if START_NOW:
         try:
-            run_session("day", test_run=True)
+            run_session("night", test_run=True)
         except Exception as exc:
             logger.exception("Blad testowego dropu na start: %s", exc)
 
