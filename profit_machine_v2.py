@@ -53,13 +53,13 @@ MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.22"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.35"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.12"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "3.60"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.85"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.60"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.90"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "7.20"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.45"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "8.50"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "1.55"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "14.00"))
 TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.10"))
 
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
@@ -348,10 +348,7 @@ def extract_picks(
             continue
         if sport_key != "day_filter_bypass":
             pass
-        # W sesji dziennej odrzucamy mecze w glebokiej nocy (poza przedzialem dziennym)
-        if end_dt.hour == int(os.getenv("DAY_EVENTS_END_HOUR", "21")) and end_dt.minute == 0:
-            if not (int(os.getenv("DAY_EVENTS_START_HOUR", "8")) <= dt.hour < int(os.getenv("DAY_EVENTS_END_HOUR", "21"))):
-                continue
+
         home = str(ev.get("home_team") or "").strip()
         away = str(ev.get("away_team") or "").strip()
         if not home or not away:
@@ -381,7 +378,7 @@ def extract_picks(
         for sel, entries in sides.items():
             if not entries:
                 continue
-            if strict and len(entries) < 2:
+            if strict and len(entries) < 1:
                 continue
             best_p, best_bm = max(entries, key=lambda x: x[0])
             own_out = home_out if sel == home else away_out
@@ -389,7 +386,7 @@ def extract_picks(
             opp_name = away if sel == home else home
 
             info = score_leg_quality(best_p, [x[0] for x in entries], is_expert, len(opp_out), len(own_out))
-            if strict and info["spread"] > MAX_ALLOWED_SPREAD:
+            if strict and info["spread"] > 2.50:
                 continue
 
             roster_note = ""
@@ -576,6 +573,43 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 used |= pair_ids
 
     if len(selected) < MIN_COUPONS_PER_SESSION:
+        rem_pool = [p for p in ranked if p["event_id"] not in used]
+        for a, b in combinations(rem_pool[:40], 2):
+            if len(selected) >= MIN_COUPONS_PER_SESSION:
+                break
+            ako = round(a["odds"] * b["odds"], 2)
+            pair_ids = {a["event_id"], b["event_id"]}
+            if len(pair_ids) == 2 and ako >= 1.25 and not (pair_ids & used):
+                selected.append(
+                    build_coupon(
+                        "AKO2",
+                        "AKO2",
+                        [a, b],
+                        ako,
+                        round(mean([a["hit_score"], b["hit_score"]]), 1),
+                        max(a["edge"], b["edge"]),
+                        bool(a["discrepancy_flag"] or b["discrepancy_flag"]),
+                    )
+                )
+                used |= pair_ids
+        for p in rem_pool:
+            if len(selected) >= MIN_COUPONS_PER_SESSION:
+                break
+            if p["event_id"] not in used:
+                selected.append(
+                    build_coupon(
+                        "SINGLE",
+                        "AKO2 / PICK",
+                        [p],
+                        p["odds"],
+                        p["hit_score"],
+                        p["edge"],
+                        bool(p["discrepancy_flag"]),
+                    )
+                )
+                used.add(p["event_id"])
+
+    if not selected:
         return [], set()
 
     return selected[:MAX_COUPONS_PER_SESSION], used
@@ -666,14 +700,7 @@ def run_session(mode: str, test_run: bool = False) -> None:
 
     if mode == "day":
         start_dt = now - timedelta(minutes=15)
-        day_cutoff = now.replace(hour=day_end_hour, minute=0, second=0, microsecond=0)
-        if now >= day_cutoff:
-            # Jesli testujemy po 21:00, bierzemy jutrzejsze okno dzienne
-            next_day = (now + timedelta(days=1)).date()
-            start_dt = datetime(next_day.year, next_day.month, next_day.day, day_start_hour, 0, tzinfo=TZ)
-            end_dt = datetime(next_day.year, next_day.month, next_day.day, day_end_hour, 0, tzinfo=TZ)
-        else:
-            end_dt = day_cutoff
+        end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
     else:
         start_dt = now - timedelta(minutes=15)
         next_day = (now + timedelta(days=1)).date()
@@ -717,20 +744,22 @@ def run_session(mode: str, test_run: bool = False) -> None:
                     all_picks.append(p)
 
     coupons, used = compose_session_coupons(all_picks, blocked)
-    if not coupons and mode == "day":
-        same_day_end = now.replace(hour=23, minute=59, second=59, microsecond=0)
-        if same_day_end > end_dt:
-            extra_picks: List[Dict[str, Any]] = []
-            for sp in sports:
-                key = str(sp.get("key") or "").strip()
-                if not key:
-                    continue
-                ev_list = cached_odds.get(key) or []
-                out_map = cached_injuries.get(key, {})
-                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), end_dt, same_day_end, blocked, out_map, strict=False))
-            if extra_picks:
-                end_dt = same_day_end
-                coupons, used = compose_session_coupons(all_picks + extra_picks, blocked)
+    if not coupons:
+        wide_end = now + timedelta(hours=24)
+        extra_picks: List[Dict[str, Any]] = []
+        for sp in sports:
+            key = str(sp.get("key") or "").strip()
+            if not key:
+                continue
+            ev_list = cached_odds.get(key) or []
+            out_map = cached_injuries.get(key, {})
+            extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, wide_end, blocked, out_map, strict=False))
+        if extra_picks:
+            end_dt = wide_end
+            merged = { (p["event_id"], p["selection"]): p for p in all_picks }
+            for p in extra_picks:
+                merged.setdefault((p["event_id"], p["selection"]), p)
+            coupons, used = compose_session_coupons(list(merged.values()), blocked)
     logger.info("BENTLEY wygenerowano kuponow: %s", len(coupons))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
