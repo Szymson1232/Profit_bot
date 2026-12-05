@@ -25,48 +25,49 @@ logging.basicConfig(
 )
 logger = logging.getLogger("BENTLEY_VOULGARIS_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "a4d72fd5362e84904f1267c0c7ecb3a6").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "4129bfcc441ff629a881421da8722487").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes", "on")
 
-BANKROLL_START_PLN = float(os.getenv("BANKROLL_START_PLN", "1000.0"))
-BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "2000.0"))
+BANKROLL_START_PLN = float(os.getenv("BANKROLL_START_PLN", "553.12"))
+BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "1500.0"))
 
 DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "9"))
 DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
 NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "22"))
 NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
 
-DAY_WINDOW_HOURS = int(os.getenv("DAY_WINDOW_HOURS", "24"))
-NIGHT_WINDOW_HOURS = int(os.getenv("NIGHT_WINDOW_HOURS", "24"))
+NIGHT_MIN_START_HOUR = int(os.getenv("NIGHT_MIN_START_HOUR", "1"))
+NIGHT_MIN_START_MINUTE = int(os.getenv("NIGHT_MIN_START_MINUTE", "0"))
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "bentley_session_events.json").strip()
 
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
-MIN_UNITS = 1
-MAX_UNITS = 5
+MIN_UNITS = 2
+MAX_UNITS = 4
 
 MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "4"))
-MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "10"))
+MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "5"))
 MAX_SINGLES_PER_SESSION = int(os.getenv("MAX_SINGLES_PER_SESSION", "1"))
 
-LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.38"))
-LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.75"))
+LEG_MIN_ODDS = float(os.getenv("LEG_MIN_ODDS", "1.42"))
+LEG_MAX_ODDS = float(os.getenv("LEG_MAX_ODDS", "2.45"))
 
-AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.85"))
-AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "4.50"))
-AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.15"))
-AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "6.50"))
-TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.20"))
+AKO2_MIN_ODDS = float(os.getenv("AKO2_MIN_ODDS", "1.95"))
+AKO2_MAX_ODDS = float(os.getenv("AKO2_MAX_ODDS", "3.60"))
+AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.40"))
+AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "4.80"))
+TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.45"))
 
 SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.95"))
 SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.20"))
 SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.06"))
 SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "56.0"))
 
+MIN_BOOKMAKERS_STRICT = int(os.getenv("MIN_BOOKMAKERS_STRICT", "3"))
 SUSPICIOUS_SPREAD_ALERT = float(os.getenv("SUSPICIOUS_SPREAD_ALERT", "1.18"))
 MAX_ALLOWED_SPREAD = float(os.getenv("MAX_ALLOWED_SPREAD", "1.65"))
 BASE_URL = "https://api.the-odds-api.com/v4"
@@ -139,7 +140,7 @@ def prettify_sport(sport: Dict[str, Any]) -> str:
     title = str(sport.get("title") or "").strip()
     group = str(sport.get("group") or "").strip()
     if title and group and group.lower() not in title.lower():
-        return f"{group} — {title}"
+        return f"{group} â {title}"
     return title or str(sport.get("key") or "Sport").replace("_", " ").title()
 
 
@@ -189,6 +190,18 @@ def parse_dt(raw: Any) -> Optional[datetime]:
         return dt.astimezone(TZ)
     except Exception:
         return None
+
+
+def compute_night_min_start(now_dt: datetime) -> datetime:
+    target = now_dt.replace(
+        hour=NIGHT_MIN_START_HOUR,
+        minute=NIGHT_MIN_START_MINUTE,
+        second=0,
+        microsecond=0,
+    )
+    if now_dt.hour >= 12:
+        target = target + timedelta(days=1)
+    return max(now_dt, target)
 
 
 def norm_team(name: str) -> str:
@@ -355,8 +368,6 @@ def extract_picks(
         dt = parse_dt(ev.get("commence_time"))
         if dt is None or not (start_dt <= dt <= end_dt):
             continue
-        if sport_key != "day_filter_bypass":
-            pass
 
         home = str(ev.get("home_team") or "").strip()
         away = str(ev.get("away_team") or "").strip()
@@ -389,7 +400,7 @@ def extract_picks(
         for sel, entries in sides.items():
             if not entries:
                 continue
-            if strict and len(entries) < 1:
+            if strict and len(entries) < MIN_BOOKMAKERS_STRICT:
                 continue
             best_p, best_bm = max(entries, key=lambda x: x[0])
             own_out = home_out if sel == home else away_out
@@ -397,7 +408,7 @@ def extract_picks(
             opp_name = away if sel == home else home
 
             info = score_leg_quality(best_p, [x[0] for x in entries], is_expert, len(opp_out), len(own_out))
-            if strict and info["spread"] > 2.50:
+            if strict and info["spread"] > MAX_ALLOWED_SPREAD:
                 continue
 
             roster_note = ""
@@ -430,22 +441,16 @@ def extract_picks(
 
 def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, has_discrepancy: bool) -> int:
     if ctype == "AKO2":
-        if hit_score >= 65.0 and odds <= 2.85:
-            return 5
-        if hit_score >= 60.0 and odds <= 3.25:
+        if hit_score >= 60.0 and odds <= 3.30:
             return 4
-        if hit_score >= 54.0:
+        if hit_score >= 52.0:
             return 3
         return 2
     if ctype == "AKO3":
-        if hit_score >= 60.0 and odds <= 3.50:
-            return 4
-        if hit_score >= 53.0:
+        if hit_score >= 58.0 and odds <= 4.00:
             return 3
         return 2
-    if has_discrepancy and max_edge >= 1.12 and hit_score >= 64.0:
-        return 4
-    if max_edge >= 1.09 and hit_score >= 60.0:
+    if has_discrepancy and max_edge >= 1.10 and hit_score >= 58.0:
         return 3
     return 2
 
@@ -527,7 +532,7 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     for p in ranked:
         implied_real = min(92.0, round((1.0 / p["odds"]) * 100.0 * p["edge"], 1))
         if SINGLE_MIN_ODDS <= p["odds"] <= SINGLE_MAX_ODDS:
-            if p["edge"] >= 1.01 and p["hit_score"] >= 40.0 and implied_real >= 30.0:
+            if p["edge"] >= SINGLE_MIN_EDGE and p["hit_score"] >= SINGLE_MIN_HIT_SCORE and implied_real >= 32.0:
                 single_candidates.append(
                     build_coupon(
                         "SINGLE",
@@ -555,14 +560,13 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
 
     added_singles = 0
     for s in single_candidates:
-        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= 2:
+        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
             break
         if not (s["event_ids"] & used):
             selected.append(s)
             used |= s["event_ids"]
             added_singles += 1
 
-    # Dociągamy tylko pelnowartosciowe pary AKO2 >= AKO2_MIN_ODDS (min 1.85), zero drobnicy!
     if len(selected) < MIN_COUPONS_PER_SESSION:
         rem_pool = [p for p in ranked if p["event_id"] not in used and p["odds"] >= LEG_MIN_ODDS]
         for a, b in combinations(rem_pool[:60], 2):
@@ -584,9 +588,8 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
                 )
                 used |= pair_ids
 
-    # Ewentualne pojedyncze uzupelnienie tylko powyzej 1.75 (zero 1.38 w singlu)
     if len(selected) < MIN_COUPONS_PER_SESSION:
-        rem_pool = [p for p in ranked if p["event_id"] not in used and p["odds"] >= 1.75]
+        rem_pool = [p for p in ranked if p["event_id"] not in used and p["odds"] >= 1.85]
         for p in rem_pool:
             if len(selected) >= MIN_COUPONS_PER_SESSION:
                 break
@@ -615,11 +618,11 @@ def clean_txt(val: Any) -> str:
 
 
 def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "22:00 NOC"
-    prefix = "TEST #0 - " if test_run else ""
+    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "22:00 NOC (START >= 01:00)"
+    prefix = "LIVE DROP - " if test_run else ""
     head = (
         f"*{prefix}BENTLEY x VOULGARIS [{slot_label} PL]*\n"
-        f"Bankroll: `{BANKROLL_START_PLN:.0f} PLN` -> Goal: `{BANKROLL_GOAL_PLN:.0f} PLN` | `1j = {UNIT_PLN} PLN` (`1j-5j`)\n"
+        f"Bankroll: `{BANKROLL_START_PLN:.2f} PLN` -> Goal: `{BANKROLL_GOAL_PLN:.0f} PLN` | `1j = {UNIT_PLN} PLN` (`2j-4j`)\n"
         f"Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}` | NFL/NCAA, Hokej, Kosz, Tenis, Esport, Baseball (NO SOCCER)\n"
         f"--------------------"
     )
@@ -633,7 +636,7 @@ def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons:
     for idx, c in enumerate(coupons, start=0):
         tag = f"{clean_txt(c['label'])}"
         if c.get("has_discrepancy"):
-            tag += " | ROZSTAW/GIEŁDA ALERT"
+            tag += " | ROZSTAW/GIEÅDA ALERT"
         lines = [
             f"*KUPON #{idx} [{tag}]* | Kurs: *{c['odds']:.2f}* | "
             f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* | Zwrot: *{c['potential_return']:.2f} PLN*"
@@ -688,19 +691,12 @@ def run_session(mode: str, test_run: bool = False) -> None:
     sess_key = session_key_for(mode, now)
     blocked = load_used_events(sess_key)
 
-    day_start_hour = int(os.getenv("DAY_EVENTS_START_HOUR", "8"))
-    day_end_hour = int(os.getenv("DAY_EVENTS_END_HOUR", "21"))
-    day_end_minute = int(os.getenv("DAY_EVENTS_END_MINUTE", "30"))
-    night_end_hour = int(os.getenv("NIGHT_EVENTS_END_HOUR", "8"))
-    night_end_minute = int(os.getenv("NIGHT_EVENTS_END_MINUTE", "30"))
-
     if mode == "day":
-        # Bierzemy okno od teraz do konca dzisiejszego dnia (23:59), a przy brakach rozciągamy dalej w run_session
-        start_dt = now - timedelta(minutes=30)
+        start_dt = now
         end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
     else:
-        start_dt = now - timedelta(hours=2)
-        end_dt = now + timedelta(hours=48)
+        start_dt = compute_night_min_start(now)
+        end_dt = start_dt + timedelta(hours=12)
 
     logger.info(
         "BENTLEY start sesji=%s test=%s okno=%s..%s kupony=%s..%s",
@@ -741,9 +737,9 @@ def run_session(mode: str, test_run: bool = False) -> None:
 
     coupons, used = compose_session_coupons(all_picks, blocked)
     if len(coupons) < MIN_COUPONS_PER_SESSION:
-        for span_hours in (24, 48, 72, 120):
-            ext_start = now - timedelta(hours=6)
-            ext_end = now + timedelta(hours=span_hours)
+        for span_hours in (24, 36, 48, 72):
+            ext_start = start_dt
+            ext_end = start_dt + timedelta(hours=span_hours)
             extra_picks: List[Dict[str, Any]] = []
             for sp in sports:
                 key = str(sp.get("key") or "").strip()
@@ -759,16 +755,14 @@ def run_session(mode: str, test_run: bool = False) -> None:
                 coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked)
                 if len(coupons_ext) > len(coupons):
                     coupons, used = coupons_ext, used_ext
-                    start_dt, end_dt = ext_start, ext_end
+                    end_dt = ext_end
                 if len(coupons) >= MIN_COUPONS_PER_SESSION:
                     break
 
-    # Jesli wczesniejsze zapisane `blocked` zablokowaly zbyt wiele meczow i nadal mamy < 4 kuponow,
-    # probujemy zlozyc kupony z aktualnej puli z zachowaniem unikalnosci w samej paczce
     if len(coupons) < MIN_COUPONS_PER_SESSION:
         all_candidates: List[Dict[str, Any]] = []
-        broad_start = now - timedelta(hours=12)
-        broad_end = now + timedelta(hours=120)
+        broad_start = start_dt
+        broad_end = start_dt + timedelta(hours=96)
         for sp in sports:
             key = str(sp.get("key") or "").strip()
             if not key:
@@ -780,7 +774,8 @@ def run_session(mode: str, test_run: bool = False) -> None:
             coupons_unblocked, used_unblocked = compose_session_coupons(all_candidates, set())
             if len(coupons_unblocked) > len(coupons):
                 coupons, used = coupons_unblocked, used_unblocked
-                start_dt, end_dt = broad_start, broad_end
+                end_dt = broad_end
+
     logger.info("BENTLEY wygenerowano kuponow: %s (zrodlowych selekcji: %s)", len(coupons), len(all_picks))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
     if used:
@@ -793,14 +788,14 @@ def resolve_mode(now_dt: datetime) -> str:
 
 def main() -> None:
     logger.info(
-        "Start BENTLEY VOULGARIS ENGINE (%s) | Bankroll %.0f -> %.0f PLN | Drop 1: %02d:%02d | Drop 2: %02d:%02d",
+        "Start BENTLEY VOULGARIS ENGINE v16 (%s) | Bankroll %.2f -> %.0f PLN | Drop 1: %02d:%02d | Drop 2: %02d:%02d",
         TZ, BANKROLL_START_PLN, BANKROLL_GOAL_PLN, DAY_DROP_HOUR, DAY_DROP_MINUTE, NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE,
     )
     if START_NOW:
         try:
             run_session("night", test_run=True)
         except Exception as exc:
-            logger.exception("Blad testowego dropu na start: %s", exc)
+            logger.exception("Blad natychmiastowego dropu na start: %s", exc)
 
     schedule_map = {
         (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
