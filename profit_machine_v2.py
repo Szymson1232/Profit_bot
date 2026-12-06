@@ -624,4 +624,163 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     if not selected:
         return [], set()
 
-    return selected[:MAX_COUPONS_
+    return selected[:MAX_COUPONS_PER_SESSION], used
+
+
+def clean_txt(val: Any) -> str:
+    return "".join(ch for ch in str(val or "") if ch not in "*_`[")
+
+
+def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], instant_drop: bool = False) -> str:
+    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "22:00 NOC"
+    prefix = "INSTANT DROP - " if instant_drop else ""
+    head = (
+        f"*{prefix}BENTLEY x VOULGARIS [{slot_label} PL]*\n"
+        f"Bankroll: `{BANKROLL_START_PLN:.2f} PLN` -> Goal: `{BANKROLL_GOAL_PLN:.0f} PLN` | `1j = {UNIT_PLN} PLN` (`2j-4j`)\n"
+        f"Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}` | NFL/NCAA, Hokej, Kosz (NO NBL), Tenis, Esport, Baseball (NO SOCCER)\n"
+        f"--------------------"
+    )
+    if not coupons:
+        return f"{head}\nPASS - brak wystarczajacej liczby mocnych selekcji pod min. `{MIN_COUPONS_PER_SESSION}` kuponow."
+
+    ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
+    sng_cnt = len(coupons) - ako_cnt
+    parts = [head]
+
+    for idx, c in enumerate(coupons, start=0):
+        tag = f"{clean_txt(c['label'])}"
+        if c.get("has_discrepancy"):
+            tag += " | ROZSTAW/GIEŁDA ALERT"
+        lines = [
+            f"*KUPON #{idx} [{tag}]* | Kurs: *{c['odds']:.2f}* | "
+            f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* | Zwrot: *{c['potential_return']:.2f} PLN*"
+        ]
+        for leg in c["legs"]:
+            flag = " [SPREAD!]" if leg.get("discrepancy_flag") else ""
+            leg_block = (
+                f"- *{clean_txt(leg['sport_label'])}* - `{leg['commence'].strftime('%d.%m %H:%M')}`{flag}\n"
+                f"  `{clean_txt(leg['home'])} vs {clean_txt(leg['away'])}`\n"
+                f"  Typ: *{clean_txt(leg['selection'])}* @ *{leg['odds']:.2f}* "
+                f"(sr. `{leg['avg_odds']:.2f}`, edge `{leg['edge']:.2f}x`, {clean_txt(leg['bookmaker'])})"
+            )
+            if leg.get("roster_note"):
+                leg_block += f"\n  Kadry: _{clean_txt(leg['roster_note'])}_"
+            lines.append(leg_block)
+        parts.append("\n".join(lines))
+
+    total_u = sum(c["units"] for c in coupons)
+    total_pln = sum(c["stake_pln"] for c in coupons)
+    parts.append(
+        f"--------------------\n"
+        f"Paczka: *{len(coupons)}* kuponow (*{ako_cnt}x AKO* + *{sng_cnt}x SINGLE*) | "
+        f"Suma stawek: *{total_u}j ({total_pln} PLN)*"
+    )
+    return "\n\n".join(parts)
+
+
+def send_tg(text: str) -> None:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.warning("Brak konfiguracji Telegrama")
+        return
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    for idx in range(0, len(text), 3900):
+        chunk = text[idx : idx + 3900]
+        try:
+            r = requests.post(
+                url,
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "parse_mode": "Markdown", "disable_web_page_preview": True},
+                timeout=20,
+            )
+            if r.status_code != 200:
+                r2 = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "disable_web_page_preview": True}, timeout=20)
+                logger.info("Wysylka TG (plain): status=%s", r2.status_code)
+            else:
+                logger.info("Wysylka TG: status=%s", r.status_code)
+        except Exception as exc:
+            logger.warning("Blad wysylki na Telegram: %s", exc)
+
+
+def run_session(mode: str, instant_drop: bool = False) -> None:
+    now = datetime.now(TZ)
+    sess_key = session_key_for(mode, now)
+    blocked = load_used_events(sess_key)
+
+    if mode == "day":
+        start_dt = now - timedelta(minutes=15)
+        end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
+    else:
+        start_dt = now - timedelta(hours=1)
+        end_dt = now + timedelta(hours=36)
+
+    logger.info(
+        "BENTLEY start sesji=%s instant=%s okno=%s..%s kupony=%s..%s",
+        mode, instant_drop, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), MIN_COUPONS_PER_SESSION, MAX_COUPONS_PER_SESSION,
+    )
+    sports = fetch_sports()
+    all_picks: List[Dict[str, Any]] = []
+    cached_odds: Dict[str, List[Dict[str, Any]]] = {}
+    cached_injuries: Dict[str, Dict[str, List[str]]] = {}
+
+    for idx, sp in enumerate(sports, start=1):
+        key = str(sp.get("key") or "").strip()
+        if not key:
+            continue
+        ev_list = fetch_odds(key)
+        cached_odds[key] = ev_list
+        out_map = fetch_espn_out_players(key)
+        cached_injuries[key] = out_map
+        all_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, strict=True))
+        if idx % 8 == 0 or idx == len(sports):
+            logger.info("Postep skanu: %s/%s lig, selekcji=%s", idx, len(sports), len(all_picks))
+
+    if len(all_picks) < MIN_COUPONS_PER_SESSION * 2:
+        seen = {(p["event_id"], p["selection"]) for p in all_picks}
+        for sp in sports:
+            key = str(sp.get("key") or "").strip()
+            if not key:
+                continue
+            ev_list = cached_odds.get(key)
+            if ev_list is None:
+                ev_list = fetch_odds(key)
+            out_map = cached_injuries.get(key, {})
+            for p in extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, strict=False):
+                pair = (p["event_id"], p["selection"])
+                if pair not in seen:
+                    seen.add(pair)
+                    all_picks.append(p)
+
+    coupons, used = compose_session_coupons(all_picks, blocked)
+    if len(coupons) < MIN_COUPONS_PER_SESSION:
+        for span_hours in (24, 48, 72, 120):
+            ext_start = now - timedelta(hours=4)
+            ext_end = now + timedelta(hours=span_hours)
+            extra_picks: List[Dict[str, Any]] = []
+            for sp in sports:
+                key = str(sp.get("key") or "").strip()
+                if not key:
+                    continue
+                ev_list = cached_odds.get(key) or []
+                out_map = cached_injuries.get(key, {})
+                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), ext_start, ext_end, blocked, out_map, strict=False))
+            if extra_picks:
+                merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
+                for p in extra_picks:
+                    merged_map.setdefault((p["event_id"], p["selection"]), p)
+                coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked)
+                if len(coupons_ext) > len(coupons):
+                    coupons, used = coupons_ext, used_ext
+                    start_dt, end_dt = ext_start, ext_end
+                if len(coupons) >= MIN_COUPONS_PER_SESSION:
+                    break
+
+    if len(coupons) < MIN_COUPONS_PER_SESSION:
+        all_candidates: List[Dict[str, Any]] = []
+        broad_start = now - timedelta(hours=12)
+        broad_end = now + timedelta(hours=120)
+        for sp in sports:
+            key = str(sp.get("key") or "").strip()
+            if not key:
+                continue
+            ev_list = cached_odds.get(key) or []
+            out_map = cached_injuries.get(key, {})
+            all_candidates.extend(extract_picks(ev_list, key, prettify_sport(sp), broad_start, broad_end, set(), out_map
