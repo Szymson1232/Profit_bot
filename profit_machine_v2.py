@@ -32,16 +32,13 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes", "on")
 
-BANKROLL_START_PLN = float(os.getenv("BANKROLL_START_PLN", "553.12"))
+BANKROLL_START_PLN = float(os.getenv("BANKROLL_START_PLN", "620.22"))
 BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "1500.0"))
 
-DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "9"))
-DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
-NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "22"))
-NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "0"))
-
-NIGHT_MIN_START_HOUR = int(os.getenv("NIGHT_MIN_START_HOUR", "1"))
-NIGHT_MIN_START_MINUTE = int(os.getenv("NIGHT_MIN_START_MINUTE", "0"))
+DAY_DROP_HOUR = 9
+DAY_DROP_MINUTE = 0
+NIGHT_DROP_HOUR = 22
+NIGHT_DROP_MINUTE = 0
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "bentley_session_events.json").strip()
 
@@ -88,6 +85,9 @@ EXPERT_LEAGUES = {
     "icehockey_poland_phl",
     "americanfootball_nfl",
     "americanfootball_ncaaf",
+    "baseball_mlb",
+    "baseball_kbo",
+    "baseball_npb",
 }
 
 ALLOWED_PREFIXES = (
@@ -109,6 +109,23 @@ ALLOWED_GROUPS = (
     "baseball",
 )
 
+BLOCKED_SPORT_KEYS = {
+    "basketball_nbl",
+}
+
+BLOCKED_TEAM_TOKENS = (
+    "sydney kings",
+    "melbourne united",
+    "perth wildcats",
+    "illawarra hawks",
+    "adelaide 36ers",
+    "brisbane bullets",
+    "cairns taipans",
+    "tasmania jackjumpers",
+    "new zealand breakers",
+    "south east melbourne phoenix",
+)
+
 ESPN_INJURY_ENDPOINTS: Dict[str, str] = {
     "basketball_nba": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries",
     "icehockey_nhl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries",
@@ -123,6 +140,8 @@ def is_allowed_sport(sport: Dict[str, Any]) -> bool:
     title = str(sport.get("title") or "").strip().lower()
     if not key or sport.get("active") is False:
         return False
+    if key in BLOCKED_SPORT_KEYS or "nbl" in key or "australia" in title or "australian" in title:
+        return False
     if (
         "soccer" in key
         or "soccer" in group
@@ -136,11 +155,16 @@ def is_allowed_sport(sport: Dict[str, Any]) -> bool:
     return any(g in group or g in title for g in ALLOWED_GROUPS)
 
 
+def is_blocked_matchup(home: str, away: str) -> bool:
+    combined = f"{home} {away}".lower()
+    return any(tok in combined for tok in BLOCKED_TEAM_TOKENS)
+
+
 def prettify_sport(sport: Dict[str, Any]) -> str:
     title = str(sport.get("title") or "").strip()
     group = str(sport.get("group") or "").strip()
     if title and group and group.lower() not in title.lower():
-        return f"{group} â {title}"
+        return f"{group} — {title}"
     return title or str(sport.get("key") or "Sport").replace("_", " ").title()
 
 
@@ -190,18 +214,6 @@ def parse_dt(raw: Any) -> Optional[datetime]:
         return dt.astimezone(TZ)
     except Exception:
         return None
-
-
-def compute_night_min_start(now_dt: datetime) -> datetime:
-    target = now_dt.replace(
-        hour=NIGHT_MIN_START_HOUR,
-        minute=NIGHT_MIN_START_MINUTE,
-        second=0,
-        microsecond=0,
-    )
-    if now_dt.hour >= 12:
-        target = target + timedelta(days=1)
-    return max(now_dt, target)
 
 
 def norm_team(name: str) -> str:
@@ -261,7 +273,7 @@ def match_team_absences(team_name: str, out_map: Dict[str, List[str]]) -> List[s
 
 
 def fetch_sports() -> List[Dict[str, Any]]:
-    logger.info("BENTLEY: Pobieram WSZYSTKIE aktywne ligi (NFL/NCAA, Hokej, Kosz, Tenis, Esport, Baseball | NO SOCCER)...")
+    logger.info("BENTLEY: Pobieram aktywne ligi (NFL/NCAA, Hokej, Kosz [NO NBL], Tenis, Esport, Baseball | NO SOCCER)...")
     try:
         r = requests.get(f"{BASE_URL}/sports", params={"apiKey": ODDS_API_KEY, "all": "false"}, timeout=20)
         logger.info("Lista sportow: status=%s, remaining=%s", r.status_code, r.headers.get("x-requests-remaining", "?"))
@@ -271,7 +283,7 @@ def fetch_sports() -> List[Dict[str, Any]]:
         data = r.json()
         allowed = [s for s in data if isinstance(s, dict) and is_allowed_sport(s)] if isinstance(data, list) else []
         allowed.sort(key=lambda s: (0 if str(s.get("key") or "").lower() in EXPERT_LEAGUES else 1, str(s.get("key") or "")))
-        logger.info("Aktywnych lig ze wszystkich 6 dyscyplin (NO SOCCER): %s -> %s", len(allowed), [s.get("key") for s in allowed])
+        logger.info("Aktywnych lig ze wszystkich 6 dyscyplin (NO SOCCER, NO NBL): %s -> %s", len(allowed), [s.get("key") for s in allowed])
         return allowed
     except Exception as exc:
         logger.warning("Wyjatek listy sportow: %s", exc)
@@ -355,6 +367,8 @@ def extract_picks(
     out_map: Dict[str, List[str]],
     strict: bool = True,
 ) -> List[Dict[str, Any]]:
+    if sport_key.lower() in BLOCKED_SPORT_KEYS:
+        return []
     picks: List[Dict[str, Any]] = []
     is_expert = sport_key.lower() in EXPERT_LEAGUES
     max_odds = LEG_MAX_ODDS if strict else SINGLE_MAX_ODDS
@@ -371,7 +385,7 @@ def extract_picks(
 
         home = str(ev.get("home_team") or "").strip()
         away = str(ev.get("away_team") or "").strip()
-        if not home or not away:
+        if not home or not away or is_blocked_matchup(home, away):
             continue
 
         home_out = match_team_absences(home, out_map)
@@ -610,214 +624,4 @@ def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> T
     if not selected:
         return [], set()
 
-    return selected[:MAX_COUPONS_PER_SESSION], used
-
-
-def clean_txt(val: Any) -> str:
-    return "".join(ch for ch in str(val or "") if ch not in "*_`[")
-
-
-def format_session_msg(mode: str, start_dt: datetime, end_dt: datetime, coupons: List[Dict[str, Any]], test_run: bool = False) -> str:
-    slot_label = "09:00 RANO/WIECZOR" if mode == "day" else "22:00 NOC (START >= 01:00)"
-    prefix = "LIVE DROP - " if test_run else ""
-    head = (
-        f"*{prefix}BENTLEY x VOULGARIS [{slot_label} PL]*\n"
-        f"Bankroll: `{BANKROLL_START_PLN:.2f} PLN` -> Goal: `{BANKROLL_GOAL_PLN:.0f} PLN` | `1j = {UNIT_PLN} PLN` (`2j-4j`)\n"
-        f"Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}` | NFL/NCAA, Hokej, Kosz, Tenis, Esport, Baseball (NO SOCCER)\n"
-        f"--------------------"
-    )
-    if not coupons:
-        return f"{head}\nPASS - brak wystarczajacej liczby mocnych selekcji pod min. `{MIN_COUPONS_PER_SESSION}` kuponow."
-
-    ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
-    sng_cnt = len(coupons) - ako_cnt
-    parts = [head]
-
-    for idx, c in enumerate(coupons, start=0):
-        tag = f"{clean_txt(c['label'])}"
-        if c.get("has_discrepancy"):
-            tag += " | ROZSTAW/GIEÅDA ALERT"
-        lines = [
-            f"*KUPON #{idx} [{tag}]* | Kurs: *{c['odds']:.2f}* | "
-            f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* | Zwrot: *{c['potential_return']:.2f} PLN*"
-        ]
-        for leg in c["legs"]:
-            flag = " [SPREAD!]" if leg.get("discrepancy_flag") else ""
-            leg_block = (
-                f"- *{clean_txt(leg['sport_label'])}* - `{leg['commence'].strftime('%d.%m %H:%M')}`{flag}\n"
-                f"  `{clean_txt(leg['home'])} vs {clean_txt(leg['away'])}`\n"
-                f"  Typ: *{clean_txt(leg['selection'])}* @ *{leg['odds']:.2f}* "
-                f"(sr. `{leg['avg_odds']:.2f}`, edge `{leg['edge']:.2f}x`, {clean_txt(leg['bookmaker'])})"
-            )
-            if leg.get("roster_note"):
-                leg_block += f"\n  Kadry: _{clean_txt(leg['roster_note'])}_"
-            lines.append(leg_block)
-        parts.append("\n".join(lines))
-
-    total_u = sum(c["units"] for c in coupons)
-    total_pln = sum(c["stake_pln"] for c in coupons)
-    parts.append(
-        f"--------------------\n"
-        f"Paczka: *{len(coupons)}* kuponow (*{ako_cnt}x AKO* + *{sng_cnt}x SINGLE*) | "
-        f"Suma stawek: *{total_u}j ({total_pln} PLN)*"
-    )
-    return "\n\n".join(parts)
-
-
-def send_tg(text: str) -> None:
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        logger.warning("Brak konfiguracji Telegrama")
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    for idx in range(0, len(text), 3900):
-        chunk = text[idx : idx + 3900]
-        try:
-            r = requests.post(
-                url,
-                json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "parse_mode": "Markdown", "disable_web_page_preview": True},
-                timeout=20,
-            )
-            if r.status_code != 200:
-                r2 = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": chunk, "disable_web_page_preview": True}, timeout=20)
-                logger.info("Wysylka TG (plain): status=%s", r2.status_code)
-            else:
-                logger.info("Wysylka TG: status=%s", r.status_code)
-        except Exception as exc:
-            logger.warning("Blad wysylki na Telegram: %s", exc)
-
-
-def run_session(mode: str, test_run: bool = False) -> None:
-    now = datetime.now(TZ)
-    sess_key = session_key_for(mode, now)
-    blocked = load_used_events(sess_key)
-
-    if mode == "day":
-        start_dt = now
-        end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
-    else:
-        start_dt = compute_night_min_start(now)
-        end_dt = start_dt + timedelta(hours=12)
-
-    logger.info(
-        "BENTLEY start sesji=%s test=%s okno=%s..%s kupony=%s..%s",
-        mode, test_run, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), MIN_COUPONS_PER_SESSION, MAX_COUPONS_PER_SESSION,
-    )
-    sports = fetch_sports()
-    all_picks: List[Dict[str, Any]] = []
-    cached_odds: Dict[str, List[Dict[str, Any]]] = {}
-    cached_injuries: Dict[str, Dict[str, List[str]]] = {}
-
-    for idx, sp in enumerate(sports, start=1):
-        key = str(sp.get("key") or "").strip()
-        if not key:
-            continue
-        ev_list = fetch_odds(key)
-        cached_odds[key] = ev_list
-        out_map = fetch_espn_out_players(key)
-        cached_injuries[key] = out_map
-        all_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, strict=True))
-        if idx % 8 == 0 or idx == len(sports):
-            logger.info("Postep skanu: %s/%s lig, selekcji=%s", idx, len(sports), len(all_picks))
-
-    if len(all_picks) < MIN_COUPONS_PER_SESSION * 2:
-        seen = {(p["event_id"], p["selection"]) for p in all_picks}
-        for sp in sports:
-            key = str(sp.get("key") or "").strip()
-            if not key:
-                continue
-            ev_list = cached_odds.get(key)
-            if ev_list is None:
-                ev_list = fetch_odds(key)
-            out_map = cached_injuries.get(key, {})
-            for p in extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, strict=False):
-                pair = (p["event_id"], p["selection"])
-                if pair not in seen:
-                    seen.add(pair)
-                    all_picks.append(p)
-
-    coupons, used = compose_session_coupons(all_picks, blocked)
-    if len(coupons) < MIN_COUPONS_PER_SESSION:
-        for span_hours in (24, 36, 48, 72):
-            ext_start = start_dt
-            ext_end = start_dt + timedelta(hours=span_hours)
-            extra_picks: List[Dict[str, Any]] = []
-            for sp in sports:
-                key = str(sp.get("key") or "").strip()
-                if not key:
-                    continue
-                ev_list = cached_odds.get(key) or []
-                out_map = cached_injuries.get(key, {})
-                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), ext_start, ext_end, blocked, out_map, strict=False))
-            if extra_picks:
-                merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
-                for p in extra_picks:
-                    merged_map.setdefault((p["event_id"], p["selection"]), p)
-                coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked)
-                if len(coupons_ext) > len(coupons):
-                    coupons, used = coupons_ext, used_ext
-                    end_dt = ext_end
-                if len(coupons) >= MIN_COUPONS_PER_SESSION:
-                    break
-
-    if len(coupons) < MIN_COUPONS_PER_SESSION:
-        all_candidates: List[Dict[str, Any]] = []
-        broad_start = start_dt
-        broad_end = start_dt + timedelta(hours=96)
-        for sp in sports:
-            key = str(sp.get("key") or "").strip()
-            if not key:
-                continue
-            ev_list = cached_odds.get(key) or []
-            out_map = cached_injuries.get(key, {})
-            all_candidates.extend(extract_picks(ev_list, key, prettify_sport(sp), broad_start, broad_end, set(), out_map, strict=False))
-        if all_candidates:
-            coupons_unblocked, used_unblocked = compose_session_coupons(all_candidates, set())
-            if len(coupons_unblocked) > len(coupons):
-                coupons, used = coupons_unblocked, used_unblocked
-                end_dt = broad_end
-
-    logger.info("BENTLEY wygenerowano kuponow: %s (zrodlowych selekcji: %s)", len(coupons), len(all_picks))
-    send_tg(format_session_msg(mode, start_dt, end_dt, coupons, test_run=test_run))
-    if used:
-        save_used_events(sess_key, blocked | used)
-
-
-def resolve_mode(now_dt: datetime) -> str:
-    return "day" if DAY_DROP_HOUR <= now_dt.hour < NIGHT_DROP_HOUR else "night"
-
-
-def main() -> None:
-    logger.info(
-        "Start BENTLEY VOULGARIS ENGINE v16 (%s) | Bankroll %.2f -> %.0f PLN | Drop 1: %02d:%02d | Drop 2: %02d:%02d",
-        TZ, BANKROLL_START_PLN, BANKROLL_GOAL_PLN, DAY_DROP_HOUR, DAY_DROP_MINUTE, NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE,
-    )
-    if START_NOW:
-        try:
-            run_session("night", test_run=True)
-        except Exception as exc:
-            logger.exception("Blad natychmiastowego dropu na start: %s", exc)
-
-    schedule_map = {
-        (DAY_DROP_HOUR, DAY_DROP_MINUTE): "day",
-        (NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE): "night",
-    }
-    fired: Set[Tuple[int, int]] = set()
-    last_day = None
-
-    while True:
-        try:
-            now = datetime.now(TZ)
-            if now.date() != last_day:
-                fired.clear()
-                last_day = now.date()
-            slot = (now.hour, now.minute)
-            if slot in schedule_map and slot not in fired:
-                fired.add(slot)
-                run_session(schedule_map[slot], test_run=False)
-        except Exception as exc:
-            logger.exception("Blad w petli harmonogramu: %s", exc)
-        pytime.sleep(20)
-
-
-if __name__ == "__main__":
-    main()
+    return selected[:MAX_COUPONS_
