@@ -275,4 +275,303 @@ def match_team_absences(team_name: str, out_map: Dict[str, List[str]]) -> List[s
 def fetch_sports() -> List[Dict[str, Any]]:
     logger.info("BENTLEY: Pobieram aktywne ligi (NFL/NCAA, Hokej, Kosz [NO NBL], Tenis, Esport, Baseball | NO SOCCER)...")
     try:
-        r = requests.get(f"{BASE_URL}/sports", params={"api
+        r = requests.get(f"{BASE_URL}/sports", params={"apiKey": ODDS_API_KEY, "all": "false"}, timeout=20)
+        logger.info("Lista sportow: status=%s, remaining=%s", r.status_code, r.headers.get("x-requests-remaining", "?"))
+        if r.status_code != 200:
+            logger.warning("Blad pobierania listy sportow: status=%s body=%s", r.status_code, r.text[:200])
+            return []
+        data = r.json()
+        allowed = [s for s in data if isinstance(s, dict) and is_allowed_sport(s)] if isinstance(data, list) else []
+        allowed.sort(key=lambda s: (0 if str(s.get("key") or "").lower() in EXPERT_LEAGUES else 1, str(s.get("key") or "")))
+        logger.info("Aktywnych lig ze wszystkich 6 dyscyplin (NO SOCCER, NO NBL): %s -> %s", len(allowed), [s.get("key") for s in allowed])
+        return allowed
+    except Exception as exc:
+        logger.warning("Wyjatek listy sportow: %s", exc)
+        return []
+
+
+def fetch_odds(sport_key: str) -> List[Dict[str, Any]]:
+    try:
+        r = requests.get(
+            f"{BASE_URL}/sports/{sport_key}/odds",
+            params={
+                "apiKey": ODDS_API_KEY,
+                "regions": "eu,uk,us,au",
+                "markets": "h2h",
+                "oddsFormat": "decimal",
+            },
+            timeout=20,
+        )
+        if r.status_code != 200:
+            logger.warning("Odds API %s -> status=%s body=%s", sport_key, r.status_code, r.text[:160])
+            return []
+        data = r.json()
+        events = data if isinstance(data, list) else []
+        logger.info("Odds API %s -> eventow=%s (remaining=%s)", sport_key, len(events), r.headers.get("x-requests-remaining", "?"))
+        return events
+    except Exception as exc:
+        logger.warning("Blad kursow %s: %s", sport_key, exc)
+        return []
+
+
+def score_leg_quality(
+    best_odds: float,
+    all_odds: List[float],
+    is_expert: bool,
+    opp_out_count: int,
+    own_out_count: int,
+) -> Dict[str, Any]:
+    avg_odds = mean(all_odds) if all_odds else best_odds
+    if len(all_odds) >= 3:
+        ref = median(sorted(all_odds)[:-1])
+    elif len(all_odds) == 2:
+        ref = sorted(all_odds)[0]
+    else:
+        ref = best_odds
+
+    edge = (best_odds / ref) if ref > 0 else 1.0
+    spread = (max(all_odds) / min(all_odds)) if len(all_odds) >= 2 and min(all_odds) > 0 else 1.0
+    implied_prob = (1.0 / best_odds) if best_odds > 0 else 0.0
+    expert_bonus = 3.0 if is_expert else 0.0
+    discrepancy_flag = spread >= SUSPICIOUS_SPREAD_ALERT and edge >= 1.03
+
+    roster_net = opp_out_count - own_out_count
+    roster_bonus = min(6.0, max(-4.0, roster_net * 1.25)) if (opp_out_count > 0 or own_out_count > 0) else 0.0
+
+    hit_score = round(
+        (implied_prob * 100.0)
+        + (min(edge, 1.35) * 20.0)
+        + expert_bonus
+        + roster_bonus
+        - max(0.0, spread - 1.30) * 16.0,
+        2,
+    )
+    return {
+        "hit_score": hit_score,
+        "edge": round(edge, 3),
+        "avg": round(avg_odds, 2),
+        "spread": round(spread, 2),
+        "bookmakers_count": len(all_odds),
+        "discrepancy_flag": discrepancy_flag,
+        "roster_net": roster_net,
+    }
+
+
+def extract_picks(
+    events: List[Dict[str, Any]],
+    sport_key: str,
+    sport_label: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    blocked: Set[str],
+    out_map: Dict[str, List[str]],
+    strict: bool = True,
+) -> List[Dict[str, Any]]:
+    if sport_key.lower() in BLOCKED_SPORT_KEYS:
+        return []
+    picks: List[Dict[str, Any]] = []
+    is_expert = sport_key.lower() in EXPERT_LEAGUES
+    max_odds = LEG_MAX_ODDS if strict else SINGLE_MAX_ODDS
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        eid = str(ev.get("id") or "").strip()
+        if not eid or eid in blocked:
+            continue
+        dt = parse_dt(ev.get("commence_time"))
+        if dt is None or not (start_dt <= dt <= end_dt):
+            continue
+
+        home = str(ev.get("home_team") or "").strip()
+        away = str(ev.get("away_team") or "").strip()
+        if not home or not away or is_blocked_matchup(home, away):
+            continue
+
+        home_out = match_team_absences(home, out_map)
+        away_out = match_team_absences(away, out_map)
+
+        sides: Dict[str, List[Tuple[float, str]]] = {home: [], away: []}
+        for bm in ev.get("bookmakers") or []:
+            if not isinstance(bm, dict):
+                continue
+            bm_name = str(bm.get("title") or "Bookmaker")
+            for mkt in bm.get("markets") or []:
+                if not isinstance(mkt, dict) or mkt.get("key") != "h2h":
+                    continue
+                for o in mkt.get("outcomes") or []:
+                    if not isinstance(o, dict):
+                        continue
+                    name = o.get("name")
+                    price = o.get("price")
+                    if name in sides and isinstance(price, (int, float)) and not isinstance(price, bool):
+                        p = float(price)
+                        eff_min = LEG_MIN_ODDS
+                        eff_max = 3.20 if not strict else max_odds
+                        if eff_min <= p <= eff_max:
+                            sides[name].append((p, bm_name))
+
+        for sel, entries in sides.items():
+            if not entries:
+                continue
+            if strict and len(entries) < MIN_BOOKMAKERS_STRICT:
+                continue
+            best_p, best_bm = max(entries, key=lambda x: x[0])
+            own_out = home_out if sel == home else away_out
+            opp_out = away_out if sel == home else home_out
+            opp_name = away if sel == home else home
+
+            info = score_leg_quality(best_p, [x[0] for x in entries], is_expert, len(opp_out), len(own_out))
+            if strict and info["spread"] > MAX_ALLOWED_SPREAD:
+                continue
+
+            roster_note = ""
+            if len(opp_out) >= 2 and len(opp_out) > len(own_out):
+                sample = ", ".join(opp_out[:3])
+                roster_note = f"Braki u rywala ({opp_name} OUT: {sample})"
+
+            picks.append({
+                "event_id": eid,
+                "sport_key": sport_key,
+                "sport_label": sport_label,
+                "home": home,
+                "away": away,
+                "selection": sel,
+                "odds": round(best_p, 2),
+                "avg_odds": info["avg"],
+                "edge": info["edge"],
+                "spread": info["spread"],
+                "bookmakers_count": info["bookmakers_count"],
+                "bookmaker": best_bm,
+                "commence": dt,
+                "hit_score": info["hit_score"],
+                "discrepancy_flag": info["discrepancy_flag"],
+                "roster_note": roster_note,
+                "is_expert": is_expert,
+            })
+
+    return picks
+
+
+def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, has_discrepancy: bool) -> int:
+    if ctype == "AKO2":
+        if hit_score >= 60.0 and odds <= 3.30:
+            return 4
+        if hit_score >= 52.0:
+            return 3
+        return 2
+    if ctype == "AKO3":
+        if hit_score >= 58.0 and odds <= 4.00:
+            return 3
+        return 2
+    if has_discrepancy and max_edge >= 1.10 and hit_score >= 58.0:
+        return 3
+    return 2
+
+
+def build_coupon(
+    ctype: str,
+    label: str,
+    legs: List[Dict[str, Any]],
+    odds: float,
+    hit_score: float,
+    max_edge: float,
+    has_discrepancy: bool,
+) -> Dict[str, Any]:
+    units = max(MIN_UNITS, min(MAX_UNITS, pick_units(ctype, odds, hit_score, max_edge, has_discrepancy)))
+    stake = units * UNIT_PLN
+    return {
+        "type": ctype,
+        "label": label,
+        "legs": legs,
+        "odds": odds,
+        "units": units,
+        "stake_pln": stake,
+        "potential_return": round(stake * odds, 2),
+        "hit_score": hit_score,
+        "max_edge": max_edge,
+        "has_discrepancy": has_discrepancy,
+        "event_ids": {x["event_id"] for x in legs},
+    }
+
+
+def compose_session_coupons(picks: List[Dict[str, Any]], blocked: Set[str]) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    eligible = [p for p in picks if p["odds"] >= LEG_MIN_ODDS and p["event_id"] not in blocked]
+    best_by_ev: Dict[str, Dict[str, Any]] = {}
+    for p in sorted(eligible, key=lambda x: x["hit_score"], reverse=True):
+        eid = p["event_id"]
+        if eid not in best_by_ev:
+            best_by_ev[eid] = p
+
+    ranked = sorted(best_by_ev.values(), key=lambda x: x["hit_score"], reverse=True)
+    ako_pool = [p for p in ranked if LEG_MIN_ODDS <= p["odds"] <= LEG_MAX_ODDS]
+
+    ako_candidates: List[Dict[str, Any]] = []
+    single_candidates: List[Dict[str, Any]] = []
+
+    for a, b in combinations(ako_pool[:60], 2):
+        if a["event_id"] == b["event_id"]:
+            continue
+        ako = round(a["odds"] * b["odds"], 2)
+        if AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS:
+            ako_candidates.append(
+                build_coupon(
+                    "AKO2",
+                    "AKO2",
+                    [a, b],
+                    ako,
+                    round(mean([a["hit_score"], b["hit_score"]]), 1),
+                    max(a["edge"], b["edge"]),
+                    bool(a["discrepancy_flag"] or b["discrepancy_flag"]),
+                )
+            )
+
+    for a, b, c in combinations(ako_pool[:40], 3):
+        if len({a["event_id"], b["event_id"], c["event_id"]}) < 3:
+            continue
+        ako = round(a["odds"] * b["odds"] * c["odds"], 2)
+        if AKO3_MIN_ODDS <= ako <= AKO3_MAX_ODDS:
+            ako_candidates.append(
+                build_coupon(
+                    "AKO3",
+                    "AKO3",
+                    [a, b, c],
+                    ako,
+                    round(mean([a["hit_score"], b["hit_score"], c["hit_score"]]), 1),
+                    max(a["edge"], b["edge"], c["edge"]),
+                    bool(a["discrepancy_flag"] or b["discrepancy_flag"] or c["discrepancy_flag"]),
+                )
+            )
+
+    for p in ranked:
+        implied_real = min(92.0, round((1.0 / p["odds"]) * 100.0 * p["edge"], 1))
+        if SINGLE_MIN_ODDS <= p["odds"] <= SINGLE_MAX_ODDS:
+            if p["edge"] >= SINGLE_MIN_EDGE and p["hit_score"] >= SINGLE_MIN_HIT_SCORE and implied_real >= 32.0:
+                single_candidates.append(
+                    build_coupon(
+                        "SINGLE",
+                        "LAST CHANCE / VALUE RISK",
+                        [p],
+                        p["odds"],
+                        p["hit_score"],
+                        p["edge"],
+                        bool(p["discrepancy_flag"]),
+                    )
+                )
+
+    ako_candidates.sort(key=lambda x: (x["hit_score"], -abs(x["odds"] - TARGET_COUPON_ODDS)), reverse=True)
+    single_candidates.sort(key=lambda x: (x["has_discrepancy"], x["hit_score"], x["max_edge"]), reverse=True)
+
+    selected: List[Dict[str, Any]] = []
+    used: Set[str] = set()
+
+    for c in ako_candidates:
+        if len(selected) >= MAX_COUPONS_PER_SESSION:
+            break
+        if not (c["event_ids"] & used):
+            selected.append(c)
+            used |= c["event_ids"]
+
+    added_singles = 0
+    for s in single_candidates:
+        if len(selected) >= MAX_COUPONS_PER
