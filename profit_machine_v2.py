@@ -25,7 +25,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("WALDEK_BENTLEY_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "d434d3657fc0d92e0a293f754bd4d7a7").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "e29e6504f73f726f73d8843344bf0ca4").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
@@ -50,9 +50,6 @@ SKIP_DAY_WHEN_LOCKED = os.getenv("SKIP_DAY_WHEN_LOCKED", "true").strip().lower()
 SEND_DAY_SKIP_NOTICE = os.getenv("SEND_DAY_SKIP_NOTICE", "true").strip().lower() in ("1", "true", "yes", "on")
 
 # Twarde granice jednego bloku meczowego (slate) w czasie PL:
-# - day (10:00-19:29): tylko mecze startujace dzis do 23:59 PL
-# - evening (19:30): tylko dzisiejszy wieczor + dzisiejsza noc USA (max do 08:30 rano nastepnego dnia)
-# - night (23:15 lub restart nad ranem przed 10:00): tylko biezaca nocna kolejka (max do 08:30/10:00 rano), NIGDY nastepny dzien/wieczor!
 OVERNIGHT_SLATE_CUTOFF_HOUR = int(os.getenv("OVERNIGHT_SLATE_CUTOFF_HOUR", "8"))
 OVERNIGHT_SLATE_CUTOFF_MINUTE = int(os.getenv("OVERNIGHT_SLATE_CUTOFF_MINUTE", "30"))
 MAX_COUPON_SPAN_HOURS = float(os.getenv("MAX_COUPON_SPAN_HOURS", "7.5"))
@@ -63,7 +60,8 @@ STATE_FILE = os.getenv("SESSION_STATE_FILE", "waldek_session_events.json").strip
 UNIT_PLN = int(os.getenv("UNIT_PLN", "25"))
 MIN_UNITS = 1
 MAX_UNITS = 4
-MAX_SESSION_STAKE_PLN = int(os.getenv("MAX_SESSION_STAKE_PLN", "300"))
+MAX_WHALE_UNITS = int(os.getenv("MAX_WHALE_UNITS", "6"))
+MAX_SESSION_STAKE_PLN = int(os.getenv("MAX_SESSION_STAKE_PLN", "350"))
 
 MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "2"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "4"))
@@ -79,14 +77,36 @@ AKO3_MIN_ODDS = float(os.getenv("AKO3_MIN_ODDS", "2.60"))
 AKO3_MAX_ODDS = float(os.getenv("AKO3_MAX_ODDS", "4.60"))
 TARGET_COUPON_ODDS = float(os.getenv("TARGET_COUPON_ODDS", "2.55"))
 
-SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "2.00"))
-SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.00"))
-SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.08"))
-SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "58.0"))
+SINGLE_MIN_ODDS = float(os.getenv("SINGLE_MIN_ODDS", "1.75"))
+SINGLE_MAX_ODDS = float(os.getenv("SINGLE_MAX_ODDS", "3.20"))
+SINGLE_MIN_EDGE = float(os.getenv("SINGLE_MIN_EDGE", "1.07"))
+SINGLE_MIN_HIT_SCORE = float(os.getenv("SINGLE_MIN_HIT_SCORE", "57.0"))
 
+# --- MODUL ANOMALII RYNKOWYCH / STEAM & EXCHANGE RADAR ---
 MIN_BOOKMAKERS_STRICT = int(os.getenv("MIN_BOOKMAKERS_STRICT", "3"))
-SUSPICIOUS_SPREAD_ALERT = float(os.getenv("SUSPICIOUS_SPREAD_ALERT", "1.18"))
-MAX_ALLOWED_SPREAD = float(os.getenv("MAX_ALLOWED_SPREAD", "1.55"))
+SUSPICIOUS_SPREAD_ALERT = float(os.getenv("SUSPICIOUS_SPREAD_ALERT", "1.16"))
+MAX_ALLOWED_SPREAD = float(os.getenv("MAX_ALLOWED_SPREAD", "1.65"))
+
+# Progi wykrywania ostrego ruchu / zjazdu kursu (Steam / Sharp Drop)
+STEAM_DROP_ALERT_PCT = float(os.getenv("STEAM_DROP_ALERT_PCT", "6.5"))      # >= 6.5% zjazdu kursu w pamieci -> podejrzany ruch
+STEAM_DROP_WHALE_PCT = float(os.getenv("STEAM_DROP_WHALE_PCT", "11.0"))     # >= 11.0% zjazdu kursu -> GRUBY SYGNAL (WHALE)
+EXCHANGE_GAP_ALERT_PCT = float(os.getenv("EXCHANGE_GAP_ALERT_PCT", "4.5"))  # >= 4.5% przewagi nad sharp/exchange -> ostry ruch
+WHALE_MIN_ANOMALY_SCORE = float(os.getenv("WHALE_MIN_ANOMALY_SCORE", "72.0"))
+WHALE_RADAR_INTERVAL_MIN = int(os.getenv("WHALE_RADAR_INTERVAL_MIN", "30"))
+ENABLE_WHALE_RADAR_LOOP = os.getenv("ENABLE_WHALE_RADAR_LOOP", "true").strip().lower() in ("1", "true", "yes", "on")
+
+SHARP_BOOKMAKER_TOKENS = (
+    "betfair",
+    "pinnacle",
+    "matchbook",
+    "smarkets",
+    "betdaq",
+    "lowvig",
+    "betcris",
+    "circa",
+    "bookmaker",
+)
+
 BASE_URL = "https://api.the-odds-api.com/v4"
 
 EXPERT_LEAGUES = {
@@ -200,6 +220,11 @@ def is_blocked_matchup(home: str, away: str) -> bool:
     return any(tok in combined for tok in BLOCKED_TEAM_TOKENS)
 
 
+def is_sharp_or_exchange(bm_key: str, bm_title: str) -> bool:
+    combined = f"{bm_key} {bm_title}".lower()
+    return any(tok in combined for tok in SHARP_BOOKMAKER_TOKENS)
+
+
 def prettify_sport(sport: Dict[str, Any]) -> str:
     if not isinstance(sport, dict):
         return "Sport"
@@ -218,6 +243,8 @@ def _default_state() -> Dict[str, Any]:
     return {
         "used_ids": [],
         "all_used_ids": [],
+        "alerted_whale_keys": [],
+        "odds_snapshots": {},
         "open_coupons": [],
         "bankroll_current_pln": BANKROLL_START_PLN,
         "betclic_ako_stake_pln": 0.0,
@@ -257,6 +284,29 @@ def prune_settled_open_coupons(state: Dict[str, Any], now_dt: datetime) -> Dict[
     return state
 
 
+def prune_old_snapshots(state: Dict[str, Any], now_dt: datetime) -> Dict[str, Any]:
+    snaps = state.get("odds_snapshots")
+    if not isinstance(snaps, dict):
+        state["odds_snapshots"] = {}
+        return state
+    cutoff = now_dt - timedelta(hours=36)
+    cleaned: Dict[str, Any] = {}
+    for k, v in snaps.items():
+        if not isinstance(v, dict):
+            continue
+        comm_dt = parse_dt(v.get("commence_iso"))
+        seen_dt = parse_dt(v.get("last_seen_iso"))
+        ref_dt = comm_dt or seen_dt
+        if ref_dt is not None and ref_dt < cutoff:
+            continue
+        cleaned[k] = v
+    if len(cleaned) > 1200:
+        keys_sorted = sorted(cleaned.keys(), key=lambda x: str(cleaned[x].get("last_seen_iso") or ""))
+        cleaned = {k: cleaned[k] for k in keys_sorted[-1200:]}
+    state["odds_snapshots"] = cleaned
+    return state
+
+
 def get_capital_snapshot(state: Dict[str, Any], now_dt: datetime) -> Dict[str, Any]:
     prune_settled_open_coupons(state, now_dt)
     open_list = [c for c in (state.get("open_coupons") or []) if isinstance(c, dict)]
@@ -291,7 +341,23 @@ def load_state() -> Dict[str, Any]:
                     state[k] = v
     except Exception as exc:
         logger.warning("Blad odczytu stanu sesji: %s", exc)
-    return prune_settled_open_coupons(state, datetime.now(TZ))
+    now_dt = datetime.now(TZ)
+    prune_settled_open_coupons(state, now_dt)
+    prune_old_snapshots(state, now_dt)
+    return state
+
+
+def write_state_atomic(state: Dict[str, Any]) -> None:
+    try:
+        d = os.path.dirname(STATE_FILE)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = f"{STATE_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATE_FILE)
+    except Exception as exc:
+        logger.warning("Blad zapisu stanu sesji: %s", exc)
 
 
 def load_used_events() -> Set[str]:
@@ -327,6 +393,8 @@ def save_session_state(
     session_single_pln: float,
     new_coupons: Optional[List[Dict[str, Any]]] = None,
     now_dt: Optional[datetime] = None,
+    updated_snapshots: Optional[Dict[str, Any]] = None,
+    alerted_whale_keys: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     ref_now = now_dt or datetime.now(TZ)
     state = load_state()
@@ -339,6 +407,12 @@ def save_session_state(
     state["all_used_ids"] = merged
     state["betclic_ako_stake_pln"] = round(prev_ako + float(session_ako_pln or 0.0), 2)
     state["betclic_single_stake_pln"] = round(prev_single + float(session_single_pln or 0.0), 2)
+
+    if isinstance(updated_snapshots, dict):
+        state["odds_snapshots"] = updated_snapshots
+    if isinstance(alerted_whale_keys, list):
+        prev_alerts = [str(x) for x in (state.get("alerted_whale_keys") or []) if x]
+        state["alerted_whale_keys"] = sorted(set(prev_alerts) | set(alerted_whale_keys))[-800:]
 
     open_list = [c for c in (state.get("open_coupons") or []) if isinstance(c, dict)]
     if new_coupons:
@@ -356,17 +430,8 @@ def save_session_state(
                 "settle_at": settle_iso,
             })
     state["open_coupons"] = open_list[-60:]
-
-    try:
-        d = os.path.dirname(STATE_FILE)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        tmp = f"{STATE_FILE}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, STATE_FILE)
-    except Exception as exc:
-        logger.warning("Blad zapisu stanu sesji: %s", exc)
+    prune_old_snapshots(state, ref_now)
+    write_state_atomic(state)
     return state
 
 
@@ -479,12 +544,115 @@ def fetch_odds(sport_key: str) -> List[Dict[str, Any]]:
         return []
 
 
+def evaluate_market_anomaly(
+    event_id: str,
+    selection: str,
+    commence_dt: datetime,
+    best_odds: float,
+    entries: List[Tuple[float, str, bool]],
+    snapshots: Dict[str, Any],
+    now_dt: datetime,
+) -> Dict[str, Any]:
+    """
+    Analizuje podejrzane ruchy na rynku / gieldzie (Betfair/Pinnacle/Matchbook vs reszta bukow + zjazdy kursow w czasie):
+    - Porownuje najwyzszy dostepny kurs z sharp/exchange median oraz medianÄ calego rynku.
+    - Sledzi w pamieci (`odds_snapshots`) czy kurs na te strone ostro zjechal (steam move / zrzut pieniedzy).
+    - Zwraca `anomaly_score`, `steam_drop_pct`, `sharp_gap_pct`, `whale_tier` ("NONE" | "SUSPICIOUS" | "WHALE_HEAVY") i czytelny powod.
+    """
+    clean_entries = [(float(p), str(bm), bool(is_sh)) for p, bm, is_sh in entries if float(p) > 1.0]
+    all_prices = [x[0] for x in clean_entries] or [best_odds]
+    sharp_prices = [x[0] for x in clean_entries if x[2]]
+    soft_prices = [x[0] for x in clean_entries if not x[2]]
+
+    market_med = median(all_prices)
+    sharp_med = median(sharp_prices) if sharp_prices else market_med
+    soft_med = median(soft_prices) if soft_prices else market_med
+
+    # Gdy gielda/sharp (np. Betfair/Pinnacle) ma juz zjechany kurs nizej niz soft-buki,
+    # a my mozemy zlapac wyzszy kurs na soft-buku (lub ogolnie best_odds > sharp_med):
+    sharp_gap_pct = round(((best_odds / sharp_med) - 1.0) * 100.0, 2) if sharp_med > 0 else 0.0
+    # Dodatkowo sprawdzamy, czy sharp/exchange jest wyraznie NIZEJ od sredniej soft-bukow (klasyczny zrzut na gieldzie, zanim softy zdaza zbic kurs!)
+    exchange_dump_pct = round(((soft_med / sharp_med) - 1.0) * 100.0, 2) if (sharp_prices and soft_prices and sharp_med > 0) else 0.0
+
+    snap_key = f"{event_id}::{selection}"
+    prev = snapshots.get(snap_key) if isinstance(snapshots.get(snap_key), dict) else None
+
+    if prev is None:
+        open_med = market_med
+        peak_med = market_med
+        open_sharp = sharp_med
+    else:
+        open_med = float(prev.get("open_med") or market_med)
+        peak_med = max(float(prev.get("peak_med") or market_med), market_med)
+        open_sharp = float(prev.get("open_sharp") or sharp_med)
+
+    snapshots[snap_key] = {
+        "open_med": round(open_med, 3),
+        "peak_med": round(peak_med, 3),
+        "last_med": round(market_med, 3),
+        "open_sharp": round(open_sharp, 3),
+        "last_sharp": round(sharp_med, 3),
+        "commence_iso": commence_dt.isoformat(),
+        "last_seen_iso": now_dt.isoformat(),
+    }
+
+    # Steam drop: jak mocno rynek (i sharp/exchange) zjechal w dol od otwarcia/szczytu
+    med_drop_pct = round(((peak_med - market_med) / peak_med) * 100.0, 2) if peak_med > 0 else 0.0
+    sharp_drop_pct = round(((open_sharp - sharp_med) / open_sharp) * 100.0, 2) if open_sharp > 0 else 0.0
+    steam_drop_pct = max(0.0, med_drop_pct, sharp_drop_pct)
+
+    min_o = min(all_prices)
+    max_o = max(all_prices)
+    spread = (max_o / min_o) if len(all_prices) >= 2 and min_o > 0 else 1.0
+
+    anomaly_score = 0.0
+    reasons: List[str] = []
+
+    if steam_drop_pct >= STEAM_DROP_ALERT_PCT:
+        anomaly_score += min(45.0, steam_drop_pct * 3.1)
+        reasons.append(f"ZJAZD KURSU -{steam_drop_pct:.1f}% (od {peak_med:.2f} -> {market_med:.2f})")
+
+    if exchange_dump_pct >= EXCHANGE_GAP_ALERT_PCT:
+        anomaly_score += min(35.0, exchange_dump_pct * 3.4)
+        reasons.append(f"GIELDA/SHARP ZBIJA ({sharp_med:.2f} vs rynek {soft_med:.2f}, +{exchange_dump_pct:.1f}%)")
+    elif sharp_gap_pct >= EXCHANGE_GAP_ALERT_PCT:
+        anomaly_score += min(28.0, sharp_gap_pct * 2.8)
+        reasons.append(f"PRZEWAGA NAD GIELDA +{sharp_gap_pct:.1f}% ({best_odds:.2f} vs sharp {sharp_med:.2f})")
+
+    if spread >= SUSPICIOUS_SPREAD_ALERT:
+        anomaly_score += min(24.0, (spread - 1.0) * 65.0)
+        reasons.append(f"ROZSTAW RYNKU {spread:.2f}x ({min_o:.2f}-{max_o:.2f})")
+
+    anomaly_score = round(anomaly_score, 1)
+
+    whale_tier = "NONE"
+    if (
+        (steam_drop_pct >= STEAM_DROP_WHALE_PCT and (exchange_dump_pct >= 3.0 or spread >= SUSPICIOUS_SPREAD_ALERT))
+        or (exchange_dump_pct >= 8.0 and best_odds >= 1.50)
+        or (anomaly_score >= WHALE_MIN_ANOMALY_SCORE and (steam_drop_pct >= STEAM_DROP_ALERT_PCT or exchange_dump_pct >= EXCHANGE_GAP_ALERT_PCT))
+    ):
+        whale_tier = "WHALE_HEAVY"
+    elif anomaly_score >= 38.0 or steam_drop_pct >= STEAM_DROP_ALERT_PCT or exchange_dump_pct >= EXCHANGE_GAP_ALERT_PCT:
+        whale_tier = "SUSPICIOUS"
+
+    return {
+        "anomaly_score": anomaly_score,
+        "steam_drop_pct": steam_drop_pct,
+        "sharp_gap_pct": sharp_gap_pct,
+        "exchange_dump_pct": exchange_dump_pct,
+        "sharp_med": round(sharp_med, 2),
+        "whale_tier": whale_tier,
+        "anomaly_reasons": reasons,
+    }
+
+
 def score_leg_quality(
     best_odds: float,
     all_odds: List[float],
     is_expert: bool,
     opp_out_count: int,
     own_out_count: int,
+    anomaly_info: Dict[str, Any],
 ) -> Dict[str, Any]:
     clean_odds = [float(x) for x in all_odds if isinstance(x, (int, float)) and not isinstance(x, bool) and float(x) > 1.0]
     if not clean_odds:
@@ -502,18 +670,26 @@ def score_leg_quality(
     max_o = max(clean_odds)
     spread = (max_o / min_o) if len(clean_odds) >= 2 and min_o > 0 else 1.0
     implied_prob = (1.0 / best_odds) if best_odds > 0 else 0.0
-    expert_bonus = 3.5 if is_expert else 0.0
-    discrepancy_flag = spread >= SUSPICIOUS_SPREAD_ALERT and edge >= 1.03
+    expert_bonus = 2.5 if is_expert else 0.0
+
+    # Bonus za potwierdzone ruchy rynkowe / gieldowe (steam move / zjazd na sharpach)
+    anom_score = float(anomaly_info.get("anomaly_score") or 0.0)
+    anom_bonus = min(14.0, anom_score * 0.18)
+    discrepancy_flag = anomaly_info.get("whale_tier") in ("SUSPICIOUS", "WHALE_HEAVY") or (spread >= SUSPICIOUS_SPREAD_ALERT and edge >= 1.03)
 
     roster_net = opp_out_count - own_out_count
     roster_bonus = min(6.0, max(-4.0, roster_net * 1.25)) if (opp_out_count > 0 or own_out_count > 0) else 0.0
+
+    # Jesli jest prawdziwy steam/exchange dump, nie karzemy tak mocno za rozjazd kursow miedzy bukami
+    spread_penalty_mult = 6.0 if discrepancy_flag else 16.0
 
     hit_score = round(
         (implied_prob * 100.0)
         + (min(edge, 1.35) * 20.0)
         + expert_bonus
+        + anom_bonus
         + roster_bonus
-        - max(0.0, spread - 1.25) * 18.0,
+        - max(0.0, spread - 1.28) * spread_penalty_mult,
         2,
     )
     return {
@@ -535,6 +711,8 @@ def extract_picks(
     end_dt: datetime,
     blocked: Set[str],
     out_map: Dict[str, List[str]],
+    snapshots: Dict[str, Any],
+    now_dt: datetime,
     strict: bool = True,
 ) -> List[Dict[str, Any]]:
     if not isinstance(events, list) or str(sport_key or "").lower() in BLOCKED_SPORT_KEYS:
@@ -562,11 +740,13 @@ def extract_picks(
         home_out = match_team_absences(home, out_map)
         away_out = match_team_absences(away, out_map)
 
-        sides: Dict[str, List[Tuple[float, str]]] = {home: [], away: []}
+        sides: Dict[str, List[Tuple[float, str, bool]]] = {home: [], away: []}
         for bm in ev.get("bookmakers") or []:
             if not isinstance(bm, dict):
                 continue
+            bm_key = str(bm.get("key") or "")
             bm_name = str(bm.get("title") or "Bookmaker")
+            is_sharp = is_sharp_or_exchange(bm_key, bm_name)
             for mkt in bm.get("markets") or []:
                 if not isinstance(mkt, dict) or mkt.get("key") != "h2h":
                     continue
@@ -578,20 +758,21 @@ def extract_picks(
                     if name in sides and isinstance(price, (int, float)) and not isinstance(price, bool):
                         p = float(price)
                         if eff_min <= p <= eff_max:
-                            sides[name].append((p, bm_name))
+                            sides[name].append((p, bm_name, is_sharp))
 
         for sel, entries in sides.items():
             if not entries:
                 continue
             if strict and len(entries) < MIN_BOOKMAKERS_STRICT:
                 continue
-            best_p, best_bm = max(entries, key=lambda x: x[0])
+            best_p, best_bm, _ = max(entries, key=lambda x: x[0])
             own_out = home_out if sel == home else away_out
             opp_out = away_out if sel == home else home_out
             opp_name = away if sel == home else home
 
-            info = score_leg_quality(best_p, [x[0] for x in entries], is_expert, len(opp_out), len(own_out))
-            if strict and info["spread"] > MAX_ALLOWED_SPREAD:
+            anom = evaluate_market_anomaly(eid, sel, dt, best_p, entries, snapshots, now_dt)
+            info = score_leg_quality(best_p, [x[0] for x in entries], is_expert, len(opp_out), len(own_out), anom)
+            if strict and info["spread"] > MAX_ALLOWED_SPREAD and anom["whale_tier"] == "NONE":
                 continue
 
             roster_note = ""
@@ -615,6 +796,12 @@ def extract_picks(
                 "commence": dt,
                 "hit_score": info["hit_score"],
                 "discrepancy_flag": info["discrepancy_flag"],
+                "whale_tier": anom["whale_tier"],
+                "anomaly_score": anom["anomaly_score"],
+                "steam_drop_pct": anom["steam_drop_pct"],
+                "exchange_dump_pct": anom["exchange_dump_pct"],
+                "sharp_med": anom["sharp_med"],
+                "anomaly_reasons": anom["anomaly_reasons"],
                 "roster_note": roster_note,
                 "is_expert": is_expert,
             })
@@ -622,7 +809,19 @@ def extract_picks(
     return picks
 
 
-def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, has_discrepancy: bool) -> int:
+def pick_units(
+    ctype: str,
+    odds: float,
+    hit_score: float,
+    max_edge: float,
+    has_discrepancy: bool,
+    whale_tier: str = "NONE",
+) -> int:
+    if whale_tier == "WHALE_HEAVY":
+        # Gdy na rynku / gieldzie dzieje sie cos grubego -> wchodzimy mocniejsza stawka!
+        if ctype == "SINGLE":
+            return MAX_WHALE_UNITS
+        return min(MAX_WHALE_UNITS, 5)
     if ctype == "AKO2":
         if hit_score >= 62.0 and odds <= 3.10:
             return 4
@@ -633,8 +832,8 @@ def pick_units(ctype: str, odds: float, hit_score: float, max_edge: float, has_d
         if hit_score >= 60.0 and odds <= 3.80:
             return 3
         return 2
-    if has_discrepancy and max_edge >= 1.12 and hit_score >= 60.0:
-        return 3
+    if has_discrepancy and max_edge >= 1.10 and hit_score >= 59.0:
+        return 4
     return 2
 
 
@@ -647,7 +846,10 @@ def build_coupon(
     max_edge: float,
     has_discrepancy: bool,
 ) -> Dict[str, Any]:
-    units = max(MIN_UNITS, min(MAX_UNITS, pick_units(ctype, odds, hit_score, max_edge, has_discrepancy)))
+    tiers = [str(x.get("whale_tier") or "NONE") for x in legs]
+    whale_tier = "WHALE_HEAVY" if "WHALE_HEAVY" in tiers else ("SUSPICIOUS" if "SUSPICIOUS" in tiers else "NONE")
+    cap_u = MAX_WHALE_UNITS if whale_tier == "WHALE_HEAVY" else MAX_UNITS
+    units = max(MIN_UNITS, min(cap_u, pick_units(ctype, odds, hit_score, max_edge, has_discrepancy, whale_tier)))
     stake = units * UNIT_PLN
     return {
         "type": ctype,
@@ -660,6 +862,7 @@ def build_coupon(
         "hit_score": hit_score,
         "max_edge": max_edge,
         "has_discrepancy": has_discrepancy,
+        "whale_tier": whale_tier,
         "event_ids": {x["event_id"] for x in legs},
     }
 
@@ -686,12 +889,20 @@ def compose_session_coupons(
 
     eligible = [p for p in picks if isinstance(p, dict) and float(p.get("odds") or 0.0) >= LEG_MIN_ODDS and p.get("event_id") not in blocked]
     best_by_ev: Dict[str, Dict[str, Any]] = {}
-    for p in sorted(eligible, key=lambda x: float(x.get("hit_score") or 0.0), reverse=True):
+    for p in sorted(
+        eligible,
+        key=lambda x: (1 if x.get("whale_tier") == "WHALE_HEAVY" else 0, float(x.get("hit_score") or 0.0)),
+        reverse=True,
+    ):
         eid = str(p.get("event_id") or "").strip()
         if eid and eid not in best_by_ev:
             best_by_ev[eid] = p
 
-    ranked = sorted(best_by_ev.values(), key=lambda x: float(x.get("hit_score") or 0.0), reverse=True)
+    ranked = sorted(
+        best_by_ev.values(),
+        key=lambda x: (1 if x.get("whale_tier") == "WHALE_HEAVY" else 0, float(x.get("hit_score") or 0.0)),
+        reverse=True,
+    )
     ako_pool = [p for p in ranked if LEG_MIN_ODDS <= float(p.get("odds") or 0.0) <= LEG_MAX_ODDS]
 
     ako_candidates: List[Dict[str, Any]] = []
@@ -735,10 +946,24 @@ def compose_session_coupons(
         odds_val = float(p.get("odds") or 0.0)
         edge_val = float(p.get("edge") or 1.0)
         score_val = float(p.get("hit_score") or 0.0)
+        w_tier = str(p.get("whale_tier") or "NONE")
         if odds_val <= 0.0:
             continue
         implied_real = min(92.0, round((1.0 / odds_val) * 100.0 * edge_val, 1))
-        if SINGLE_MIN_ODDS <= odds_val <= SINGLE_MAX_ODDS:
+        # Jesli jest gruby sygnal z rynku/gieldy (WHALE_HEAVY), dopuszczamy singla od 1.65 nawet przy mniejszym edge na otwarciu
+        if w_tier == "WHALE_HEAVY" and 1.65 <= odds_val <= SINGLE_MAX_ODDS:
+            single_candidates.append(
+                build_coupon(
+                    "SINGLE",
+                    "WHALE SNIPER / PODEJRZANY RUCH RYNKU",
+                    [p],
+                    odds_val,
+                    score_val,
+                    edge_val,
+                    True,
+                )
+            )
+        elif SINGLE_MIN_ODDS <= odds_val <= SINGLE_MAX_ODDS:
             if edge_val >= SINGLE_MIN_EDGE and score_val >= SINGLE_MIN_HIT_SCORE and implied_real >= 34.0:
                 single_candidates.append(
                     build_coupon(
@@ -752,12 +977,37 @@ def compose_session_coupons(
                     )
                 )
 
-    ako_candidates.sort(key=lambda x: (x["hit_score"], -abs(x["odds"] - TARGET_COUPON_ODDS)), reverse=True)
-    single_candidates.sort(key=lambda x: (x["has_discrepancy"], x["hit_score"], x["max_edge"]), reverse=True)
+    ako_candidates.sort(
+        key=lambda x: (1 if x.get("whale_tier") == "WHALE_HEAVY" else 0, x["hit_score"], -abs(x["odds"] - TARGET_COUPON_ODDS)),
+        reverse=True,
+    )
+    single_candidates.sort(
+        key=lambda x: (1 if x.get("whale_tier") == "WHALE_HEAVY" else 0, x["has_discrepancy"], x["hit_score"], x["max_edge"]),
+        reverse=True,
+    )
 
     selected: List[Dict[str, Any]] = []
     used: Set[str] = set()
     spent_pln = 0
+
+    # Jesli mamy WHALE_HEAVY single (ostry zjazd / gielda zbija kurs), wkladamy go od razu jako priorytet!
+    base_ako_existing = float(state.get("betclic_ako_stake_pln") or 0.0)
+    base_single_existing = float(state.get("betclic_single_stake_pln") or 0.0)
+    added_singles = 0
+
+    for s in single_candidates:
+        if s.get("whale_tier") != "WHALE_HEAVY":
+            continue
+        if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
+            break
+        if spent_pln + s["stake_pln"] > stake_cap:
+            continue
+        if not (s["event_ids"] & used):
+            selected.append(s)
+            used |= s["event_ids"]
+            spent_pln += s["stake_pln"]
+            base_single_existing += s["stake_pln"]
+            added_singles += 1
 
     for c in ako_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION:
@@ -769,18 +1019,14 @@ def compose_session_coupons(
             used |= c["event_ids"]
             spent_pln += c["stake_pln"]
 
-    base_ako = float(state.get("betclic_ako_stake_pln") or 0.0) + sum(
-        c["stake_pln"] for c in selected if c["type"] in ("AKO2", "AKO3")
-    )
-    base_single = float(state.get("betclic_single_stake_pln") or 0.0)
+    base_ako = base_ako_existing + sum(c["stake_pln"] for c in selected if c["type"] in ("AKO2", "AKO3"))
 
-    added_singles = 0
     for s in single_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
             break
         if spent_pln + s["stake_pln"] > stake_cap:
             continue
-        proj_total = base_ako + base_single + s["stake_pln"]
+        proj_total = base_ako + base_single_existing + s["stake_pln"]
         proj_ako_share = (base_ako / proj_total * 100.0) if proj_total > 0 else 100.0
         if proj_ako_share < MIN_AKO_SHARE_PCT:
             continue
@@ -788,7 +1034,7 @@ def compose_session_coupons(
             selected.append(s)
             used |= s["event_ids"]
             spent_pln += s["stake_pln"]
-            base_single += s["stake_pln"]
+            base_single_existing += s["stake_pln"]
             added_singles += 1
 
     if len(selected) < MIN_COUPONS_PER_SESSION:
@@ -821,6 +1067,26 @@ def compose_session_coupons(
 
 def clean_txt(val: Any) -> str:
     return "".join(ch for ch in str(val or "") if ch not in "*_`[")
+
+
+def format_whale_alert_msg(whale_picks: List[Dict[str, Any]], now_dt: datetime) -> str:
+    lines = [
+        f"ð¨ *ALARM RYNKOWY / PODEJRZANY RUCH NA GIELDZIE* ð¨",
+        f"Czas skanu: `{now_dt.strftime('%d.%m %H:%M')}` | Wykryto grube ruchy pieniedzy / zjazdy kursow â *WARTO WEJSC GRUBIEJ (4j-6j)*:",
+        f"--------------------",
+    ]
+    for idx, p in enumerate(whale_picks[:5], start=1):
+        reasons_txt = " | ".join(clean_txt(r) for r in (p.get("anomaly_reasons") or [])) or "Ostry rozjazd sharp/gielda"
+        rec_u = MAX_WHALE_UNITS if p.get("whale_tier") == "WHALE_HEAVY" else 4
+        rec_pln = rec_u * UNIT_PLN
+        lines.append(
+            f"*#{idx} [{clean_txt(p['sport_label'])}]* - `{p['commence'].strftime('%d.%m %H:%M')}`\n"
+            f"`{clean_txt(p['home'])} vs {clean_txt(p['away'])}`\n"
+            f"ð Typ: *{clean_txt(p['selection'])}* @ *{p['odds']:.2f}* (sharp/gielda: `{p['sharp_med']:.2f}`, buk: {clean_txt(p['bookmaker'])})\n"
+            f"ð Sygnal: _{reasons_txt}_\n"
+            f"ð° Sugerowana stawka: *{rec_u}j ({rec_pln} PLN)* (graj jako SINGLE lub doklej do AKO2 na Betclic 0%)"
+        )
+    return "\n\n".join(lines)
 
 
 def format_day_locked_notice(
@@ -866,8 +1132,11 @@ def format_session_msg(
     tot_c = int(state.get("coupons_total") or 0)
     wr_txt = f"{won_c}/{tot_c} ({round(won_c / tot_c * 100, 1)}%)" if tot_c > 0 else "0/0 (START)"
 
+    has_any_whale = any(c.get("whale_tier") == "WHALE_HEAVY" for c in coupons)
+    whale_banner = "\nð¥ *WYKRYTO PODEJRZANY RUCH RYNKU / GIELDY â PODBITA STAWKA NA KUPONIE WHALE!*" if has_any_whale else ""
+
     head = (
-        f"*{prefix}WALDEK x BENTLEY [{slot_label} PL]*\n"
+        f"*{prefix}WALDEK x BENTLEY [{slot_label} PL]*{whale_banner}\n"
         f"Bankroll: `{BANKROLL_START_PLN:.2f} PLN` -> Goal: `{BANKROLL_GOAL_PLN:.0f} PLN` | `1j = {UNIT_PLN} PLN` (Cap sesji: `{MAX_SESSION_STAKE_PLN} PLN`)\n"
         f"Betclic Bez Podatku: AKO *{ako_share:.1f}%* (`{ako_pln:.0f}/{total_turnover:.0f} PLN`) | {tax_status}\n"
         f"Skutecznosc kuponow: `{wr_txt}` | Okno: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}`\n"
@@ -882,20 +1151,25 @@ def format_session_msg(
 
     for idx, c in enumerate(coupons, start=1):
         tag = f"{clean_txt(c['label'])}"
-        if c.get("has_discrepancy"):
+        if c.get("whale_tier") == "WHALE_HEAVY":
+            tag = f"ð¥ GRUBY RUCH / WHALE | {tag}"
+        elif c.get("has_discrepancy"):
             tag += " | ROZSTAW/GIELDA ALERT"
         lines = [
             f"*KUPON #{idx} [{tag}]* | Kurs: *{c['odds']:.2f}* | "
             f"Stawka: *{c['units']}j ({c['stake_pln']} PLN)* | Do wyjecia (0% pod.): *{c['potential_return']:.2f} PLN*"
         ]
         for leg in c["legs"]:
-            flag = " [SPREAD!]" if leg.get("discrepancy_flag") else ""
+            w_tier = leg.get("whale_tier")
+            flag = " [ð¨ WHALE / STEAM!]" if w_tier == "WHALE_HEAVY" else (" [SPREAD/GIELDA!]" if leg.get("discrepancy_flag") else "")
             leg_block = (
                 f"- *{clean_txt(leg['sport_label'])}* - `{leg['commence'].strftime('%d.%m %H:%M')}`{flag}\n"
                 f"  `{clean_txt(leg['home'])} vs {clean_txt(leg['away'])}`\n"
                 f"  Typ: *{clean_txt(leg['selection'])}* @ *{leg['odds']:.2f}* "
-                f"(sr. `{leg['avg_odds']:.2f}`, edge `{leg['edge']:.2f}x`, {clean_txt(leg['bookmaker'])})"
+                f"(sr. `{leg['avg_odds']:.2f}`, sharp `{leg.get('sharp_med', leg['avg_odds']):.2f}`, edge `{leg['edge']:.2f}x`, {clean_txt(leg['bookmaker'])})"
             )
+            if leg.get("anomaly_reasons"):
+                leg_block += f"\n  Rynek/Gielda: _{clean_txt(' | '.join(leg['anomaly_reasons']))}_"
             if leg.get("roster_note"):
                 leg_block += f"\n  Kadry: _{clean_txt(leg['roster_note'])}_"
             lines.append(leg_block)
@@ -936,14 +1210,10 @@ def send_tg(text: str) -> None:
 
 def compute_session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datetime]:
     if mode == "day":
-        # Tylko mecze startujace dzis do 23:59 PL (zero jutrzejszych meczow)
         start_dt = now_dt - timedelta(minutes=10)
         end_dt = now_dt.replace(hour=23, minute=59, second=59, microsecond=0)
         return start_dt, end_dt
 
-    # Dla evening (19:30) i night (23:15 lub restart nad ranem przed 10:00):
-    # Jesli jest po polnocy (np. 05:17 rano), koniec biezacej kolejki nocnej jest DZIS o 08:30 rano (nie jutro!).
-    # Jesli jest wieczor (19:30 lub 23:15), koniec biezacej kolejki nocnej jest JUTRO o 08:30 rano (czyli dzisiejsza noc USA, nie jutrzejszy wieczor/noc!).
     if now_dt.hour < DAY_DROP_HOUR:
         slate_end = now_dt.replace(
             hour=OVERNIGHT_SLATE_CUTOFF_HOUR,
@@ -966,11 +1236,59 @@ def compute_session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datet
     return start_dt, slate_end
 
 
+def run_whale_radar() -> None:
+    """
+    Szybki skaner w tle (co WHALE_RADAR_INTERVAL_MIN min):
+    Aktualizuje snapshoty kursow i wysyla natychmiastowy ALARM na Telegram TYLKO wtedy,
+    gdy pojawi sie nowy, gruby ruch na rynku / gieldzie (WHALE_HEAVY) na najblizszy blok meczowy.
+    """
+    now = datetime.now(TZ)
+    state = load_state()
+    blocked = load_used_events()
+    snapshots = state.get("odds_snapshots") if isinstance(state.get("odds_snapshots"), dict) else {}
+    already_alerted = set(str(x) for x in (state.get("alerted_whale_keys") or []) if x)
+
+    mode = resolve_mode(now)
+    start_dt, end_dt = compute_session_window(mode, now)
+    sports = fetch_sports()
+    new_whales: List[Dict[str, Any]] = []
+    new_keys: List[str] = []
+
+    for sp in sports:
+        key = str(sp.get("key") or "").strip()
+        if not key:
+            continue
+        ev_list = fetch_odds(key)
+        picks = extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, {}, snapshots, now, strict=False)
+        for p in picks:
+            if p.get("whale_tier") == "WHALE_HEAVY":
+                w_key = f"{p['event_id']}::{p['selection']}"
+                if w_key not in already_alerted:
+                    already_alerted.add(w_key)
+                    new_keys.append(w_key)
+                    new_whales.append(p)
+
+    state["odds_snapshots"] = snapshots
+    if new_keys:
+        prev_alerts = [str(x) for x in (state.get("alerted_whale_keys") or []) if x]
+        state["alerted_whale_keys"] = sorted(set(prev_alerts) | set(new_keys))[-800:]
+    prune_old_snapshots(state, now)
+    write_state_atomic(state)
+
+    if new_whales:
+        new_whales.sort(key=lambda x: float(x.get("anomaly_score") or 0.0), reverse=True)
+        logger.info("WHALE RADAR: Wykryto %s nowych podejrzanych ruchow rynkowych!", len(new_whales))
+        send_tg(format_whale_alert_msg(new_whales, now))
+    else:
+        logger.info("WHALE RADAR: Brak nowych anomalii WHALE_HEAVY (snapshoty zaktualizowane).")
+
+
 def run_session(mode: str, instant_drop: bool = False) -> None:
     now = datetime.now(TZ)
     sess_key = session_key_for(mode, now)
     state = load_state()
     blocked = load_used_events()
+    snapshots = state.get("odds_snapshots") if isinstance(state.get("odds_snapshots"), dict) else {}
     start_dt, end_dt = compute_session_window(mode, now)
 
     cap_snap = get_capital_snapshot(state, now)
@@ -1013,7 +1331,7 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
         cached_odds[key] = ev_list
         out_map = fetch_espn_out_players(key)
         cached_injuries[key] = out_map
-        all_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, strict=True))
+        all_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, snapshots, now, strict=True))
         if idx % 8 == 0 or idx == len(sports):
             logger.info("Postep skanu: %s/%s lig, selekcji=%s", idx, len(sports), len(all_picks))
 
@@ -1027,7 +1345,7 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
             if ev_list is None:
                 ev_list = fetch_odds(key)
             out_map = cached_injuries.get(key, {})
-            for p in extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, strict=False):
+            for p in extract_picks(ev_list, key, prettify_sport(sp), start_dt, end_dt, blocked, out_map, snapshots, now, strict=False):
                 pair = (p["event_id"], p["selection"])
                 if pair not in seen:
                     seen.add(pair)
@@ -1045,7 +1363,7 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
                     continue
                 ev_list = cached_odds.get(key) or []
                 out_map = cached_injuries.get(key, {})
-                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), ext_start, ext_end, blocked, out_map, strict=True))
+                extra_picks.extend(extract_picks(ev_list, key, prettify_sport(sp), ext_start, ext_end, blocked, out_map, snapshots, now, strict=True))
             if extra_picks:
                 merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
                 for p in extra_picks:
@@ -1059,10 +1377,22 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
 
     session_ako_pln = sum(c["stake_pln"] for c in coupons if c["type"] in ("AKO2", "AKO3"))
     session_single_pln = sum(c["stake_pln"] for c in coupons if c["type"] == "SINGLE")
-    updated_state = (
-        save_session_state(sess_key, blocked | used, session_ako_pln, session_single_pln, new_coupons=coupons, now_dt=now)
-        if used
-        else state
+    whale_alert_keys = [
+        f"{leg['event_id']}::{leg['selection']}"
+        for c in coupons
+        for leg in c.get("legs") or []
+        if leg.get("whale_tier") == "WHALE_HEAVY"
+    ]
+
+    updated_state = save_session_state(
+        sess_key,
+        blocked | used if used else blocked,
+        session_ako_pln,
+        session_single_pln,
+        new_coupons=coupons if used else None,
+        now_dt=now,
+        updated_snapshots=snapshots,
+        alerted_whale_keys=whale_alert_keys,
     )
 
     logger.info("WALDEK wygenerowano kuponow: %s (zrodlowych selekcji: %s)", len(coupons), len(all_picks))
@@ -1098,14 +1428,15 @@ def build_schedule_entries() -> List[Tuple[int, int, str, str]]:
 
 def main() -> None:
     logger.info(
-        "Start WALDEK ENGINE v25 (%s) | Bankroll %.2f -> %.0f PLN | Cap sesji: %s PLN | Dropsy: %02d:%02d, %02d:%02d, %02d:%02d (pre-scan -%d min)",
-        TZ, BANKROLL_START_PLN, BANKROLL_GOAL_PLN, MAX_SESSION_STAKE_PLN,
-        DAY_DROP_HOUR, DAY_DROP_MINUTE, EVENING_DROP_HOUR, EVENING_DROP_MINUTE, NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE, PRE_SCAN_LEAD_MINUTES,
+        "Start WALDEK ENGINE v26 [MARKET ANOMALY & WHALE RADAR] (%s) | Bankroll %.2f -> %.0f PLN | Cap sesji: %s PLN | Whale Radar: co %d min",
+        TZ, BANKROLL_START_PLN, BANKROLL_GOAL_PLN, MAX_SESSION_STAKE_PLN, WHALE_RADAR_INTERVAL_MIN,
     )
+    last_radar_run = datetime.now(TZ)
     if START_NOW:
         try:
             initial_mode = resolve_mode(datetime.now(TZ))
             run_session(initial_mode, instant_drop=True)
+            last_radar_run = datetime.now(TZ)
         except Exception as exc:
             logger.exception("Blad natychmiastowego dropu na start: %s", exc)
 
@@ -1119,12 +1450,27 @@ def main() -> None:
             if now.date() != last_day:
                 fired.clear()
                 last_day = now.date()
+
+            scheduled_ran = False
             for sh, sm, mode, action in schedule_entries:
                 key = (sh, sm, action)
                 if (now.hour, now.minute) == (sh, sm) and key not in fired:
                     fired.add(key)
                     logger.info("Harmonogram -> %s dla sesji=%s (%02d:%02d)", action, mode, sh, sm)
                     run_session(mode, instant_drop=False)
+                    last_radar_run = datetime.now(TZ)
+                    scheduled_ran = True
+
+            if (
+                not scheduled_ran
+                and ENABLE_WHALE_RADAR_LOOP
+                and WHALE_RADAR_INTERVAL_MIN > 0
+                and (now - last_radar_run).total_seconds() >= WHALE_RADAR_INTERVAL_MIN * 60
+            ):
+                last_radar_run = now
+                logger.info("Uruchamiam WHALE RADAR (skan anomalii rynkowych / zjazdow kursow)...")
+                run_whale_radar()
+
         except Exception as exc:
             logger.exception("Blad w petli harmonogramu: %s", exc)
         pytime.sleep(20)
