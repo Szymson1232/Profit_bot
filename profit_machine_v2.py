@@ -35,14 +35,23 @@ START_NOW = os.getenv("START_NOW", "true").strip().lower() in ("1", "true", "yes
 BANKROLL_START_PLN = float(os.getenv("BANKROLL_START_PLN", "500.00"))
 BANKROLL_GOAL_PLN = float(os.getenv("BANKROLL_GOAL_PLN", "1500.00"))
 
-DAY_DROP_HOUR = 10
-DAY_DROP_MINUTE = 0
-EVENING_DROP_HOUR = 19
-EVENING_DROP_MINUTE = 30
-NIGHT_DROP_HOUR = 23
-NIGHT_DROP_MINUTE = 15
+DAY_DROP_HOUR = int(os.getenv("DAY_DROP_HOUR", "10"))
+DAY_DROP_MINUTE = int(os.getenv("DAY_DROP_MINUTE", "0"))
+EVENING_DROP_HOUR = int(os.getenv("EVENING_DROP_HOUR", "19"))
+EVENING_DROP_MINUTE = int(os.getenv("EVENING_DROP_MINUTE", "30"))
+NIGHT_DROP_HOUR = int(os.getenv("NIGHT_DROP_HOUR", "23"))
+NIGHT_DROP_MINUTE = int(os.getenv("NIGHT_DROP_MINUTE", "15"))
 
 PRE_SCAN_LEAD_MINUTES = int(os.getenv("PRE_SCAN_LEAD_MINUTES", "15"))
+
+# Chronologia i blokada sesji dziennej przy zamrozonym kapitale / otwartych kuponach
+SETTLE_BUFFER_MINUTES = int(os.getenv("SETTLE_BUFFER_MINUTES", "150"))
+SKIP_DAY_WHEN_LOCKED = os.getenv("SKIP_DAY_WHEN_LOCKED", "true").strip().lower() in ("1", "true", "yes", "on")
+SEND_DAY_SKIP_NOTICE = os.getenv("SEND_DAY_SKIP_NOTICE", "true").strip().lower() in ("1", "true", "yes", "on")
+DAY_HORIZON_HOURS = float(os.getenv("DAY_HORIZON_HOURS", "14.0"))
+EVENING_HORIZON_HOURS = float(os.getenv("EVENING_HORIZON_HOURS", "24.0"))
+NIGHT_HORIZON_HOURS = float(os.getenv("NIGHT_HORIZON_HOURS", "30.0"))
+ALLOW_EXTENDED_HORIZON_FALLBACK = os.getenv("ALLOW_EXTENDED_HORIZON_FALLBACK", "false").strip().lower() in ("1", "true", "yes", "on")
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "waldek_session_events.json").strip()
 
@@ -204,11 +213,63 @@ def _default_state() -> Dict[str, Any]:
     return {
         "used_ids": [],
         "all_used_ids": [],
+        "open_coupons": [],
+        "bankroll_current_pln": BANKROLL_START_PLN,
         "betclic_ako_stake_pln": 0.0,
         "betclic_single_stake_pln": 0.0,
         "coupons_total": 0,
         "coupons_won": 0,
         "coupons_lost": 0,
+    }
+
+
+def parse_dt(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+        return dt.astimezone(TZ)
+    except Exception:
+        return None
+
+
+def prune_settled_open_coupons(state: Dict[str, Any], now_dt: datetime) -> Dict[str, Any]:
+    raw_open = state.get("open_coupons")
+    if not isinstance(raw_open, list):
+        state["open_coupons"] = []
+        return state
+    still_open: List[Dict[str, Any]] = []
+    for item in raw_open:
+        if not isinstance(item, dict):
+            continue
+        settle_dt = parse_dt(item.get("settle_at"))
+        if settle_dt is not None and now_dt >= settle_dt:
+            continue
+        still_open.append(item)
+    state["open_coupons"] = still_open
+    return state
+
+
+def get_capital_snapshot(state: Dict[str, Any], now_dt: datetime) -> Dict[str, Any]:
+    prune_settled_open_coupons(state, now_dt)
+    open_list = [c for c in (state.get("open_coupons") or []) if isinstance(c, dict)]
+    locked_pln = round(sum(float(c.get("stake_pln") or 0.0) for c in open_list), 2)
+    base_bankroll = float(state.get("bankroll_current_pln") or BANKROLL_START_PLN)
+    available_pln = round(max(0.0, base_bankroll - locked_pln), 2)
+
+    latest_settle: Optional[datetime] = None
+    for c in open_list:
+        sdt = parse_dt(c.get("settle_at"))
+        if sdt is not None and (latest_settle is None or sdt > latest_settle):
+            latest_settle = sdt
+
+    return {
+        "open_coupons_count": len(open_list),
+        "locked_pln": locked_pln,
+        "available_pln": available_pln,
+        "latest_settle_dt": latest_settle,
     }
 
 
@@ -225,7 +286,7 @@ def load_state() -> Dict[str, Any]:
                     state[k] = v
     except Exception as exc:
         logger.warning("Blad odczytu stanu sesji: %s", exc)
-    return state
+    return prune_settled_open_coupons(state, datetime.now(TZ))
 
 
 def load_used_events() -> Set[str]:
@@ -238,12 +299,31 @@ def load_used_events() -> Set[str]:
     return used
 
 
+def _coupon_settle_iso(coupon: Dict[str, Any], fallback_dt: datetime) -> str:
+    latest_leg_dt: Optional[datetime] = None
+    for leg in coupon.get("legs") or []:
+        if not isinstance(leg, dict):
+            continue
+        c_dt = leg.get("commence")
+        if isinstance(c_dt, datetime):
+            dt_aware = c_dt.astimezone(TZ) if c_dt.tzinfo else c_dt.replace(tzinfo=TZ)
+        else:
+            dt_aware = parse_dt(c_dt)
+        if dt_aware is not None and (latest_leg_dt is None or dt_aware > latest_leg_dt):
+            latest_leg_dt = dt_aware
+    base_dt = latest_leg_dt if latest_leg_dt is not None else fallback_dt
+    return (base_dt + timedelta(minutes=SETTLE_BUFFER_MINUTES)).isoformat()
+
+
 def save_session_state(
     sess_key: str,
     used_ids: Set[str],
     session_ako_pln: float,
     session_single_pln: float,
+    new_coupons: Optional[List[Dict[str, Any]]] = None,
+    now_dt: Optional[datetime] = None,
 ) -> Dict[str, Any]:
+    ref_now = now_dt or datetime.now(TZ)
     state = load_state()
     existing = load_used_events()
     merged = sorted(existing | {str(x).strip() for x in used_ids if str(x).strip()})[-2000:]
@@ -254,6 +334,24 @@ def save_session_state(
     state["all_used_ids"] = merged
     state["betclic_ako_stake_pln"] = round(prev_ako + float(session_ako_pln or 0.0), 2)
     state["betclic_single_stake_pln"] = round(prev_single + float(session_single_pln or 0.0), 2)
+
+    open_list = [c for c in (state.get("open_coupons") or []) if isinstance(c, dict)]
+    if new_coupons:
+        for idx, c in enumerate(new_coupons, start=1):
+            if not isinstance(c, dict):
+                continue
+            settle_iso = _coupon_settle_iso(c, ref_now)
+            open_list.append({
+                "id": f"{sess_key}_{idx}_{int(ref_now.timestamp())}",
+                "session": sess_key,
+                "type": str(c.get("type") or ""),
+                "odds": float(c.get("odds") or 0.0),
+                "stake_pln": int(c.get("stake_pln") or 0),
+                "potential_return": float(c.get("potential_return") or 0.0),
+                "settle_at": settle_iso,
+            })
+    state["open_coupons"] = open_list[-60:]
+
     try:
         d = os.path.dirname(STATE_FILE)
         if d:
@@ -274,18 +372,6 @@ def get_betclic_ako_ratio(state: Dict[str, Any]) -> Tuple[float, float, float]:
     if total <= 0.0:
         return 100.0, ako_pln, total
     return round((ako_pln / total) * 100.0, 1), ako_pln, total
-
-
-def parse_dt(raw: Any) -> Optional[datetime]:
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
-        return dt.astimezone(TZ)
-    except Exception:
-        return None
 
 
 def norm_team(name: str) -> str:
@@ -577,9 +663,14 @@ def compose_session_coupons(
     picks: List[Dict[str, Any]],
     blocked: Set[str],
     state: Dict[str, Any],
+    max_stake_pln: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], Set[str]]:
     if not picks:
         return [], set()
+    stake_cap = MAX_SESSION_STAKE_PLN if max_stake_pln is None else max(0, int(max_stake_pln))
+    if stake_cap < UNIT_PLN:
+        return [], set()
+
     eligible = [p for p in picks if isinstance(p, dict) and float(p.get("odds") or 0.0) >= LEG_MIN_ODDS and p.get("event_id") not in blocked]
     best_by_ev: Dict[str, Dict[str, Any]] = {}
     for p in sorted(eligible, key=lambda x: float(x.get("hit_score") or 0.0), reverse=True):
@@ -658,7 +749,7 @@ def compose_session_coupons(
     for c in ako_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION:
             break
-        if spent_pln + c["stake_pln"] > MAX_SESSION_STAKE_PLN:
+        if spent_pln + c["stake_pln"] > stake_cap:
             continue
         if not (c["event_ids"] & used):
             selected.append(c)
@@ -674,7 +765,7 @@ def compose_session_coupons(
     for s in single_candidates:
         if len(selected) >= MAX_COUPONS_PER_SESSION or added_singles >= MAX_SINGLES_PER_SESSION:
             break
-        if spent_pln + s["stake_pln"] > MAX_SESSION_STAKE_PLN:
+        if spent_pln + s["stake_pln"] > stake_cap:
             continue
         proj_total = base_ako + base_single + s["stake_pln"]
         proj_ako_share = (base_ako / proj_total * 100.0) if proj_total > 0 else 100.0
@@ -704,7 +795,7 @@ def compose_session_coupons(
                     max(float(a["edge"]), float(b["edge"])),
                     bool(a.get("discrepancy_flag") or b.get("discrepancy_flag")),
                 )
-                if spent_pln + cand["stake_pln"] <= MAX_SESSION_STAKE_PLN:
+                if spent_pln + cand["stake_pln"] <= stake_cap:
                     selected.append(cand)
                     used |= pair_ids
                     spent_pln += cand["stake_pln"]
@@ -717,6 +808,28 @@ def compose_session_coupons(
 
 def clean_txt(val: Any) -> str:
     return "".join(ch for ch in str(val or "") if ch not in "*_`[")
+
+
+def format_day_locked_notice(
+    start_dt: datetime,
+    end_dt: datetime,
+    state: Dict[str, Any],
+    cap_snapshot: Dict[str, Any],
+    instant_drop: bool = False,
+) -> str:
+    prefix = "INSTANT DROP - " if instant_drop else ""
+    ako_share, ako_pln, total_turnover = get_betclic_ako_ratio(state)
+    latest_settle: Optional[datetime] = cap_snapshot.get("latest_settle_dt")
+    settle_txt = latest_settle.strftime("%d.%m %H:%M") if isinstance(latest_settle, datetime) else "jutro w nocy"
+    return (
+        f"*{prefix}WALDEK x BENTLEY [10:00 RANO PL â PAUZA / CHRONOLOGIA]*\n"
+        f"Otwarte kupony: `{cap_snapshot.get('open_coupons_count', 0)}` | Zamrozone w grze: `{cap_snapshot.get('locked_pln', 0.0):.2f} PLN` | "
+        f"Dostepne: `{cap_snapshot.get('available_pln', 0.0):.2f} PLN` (`1j = {UNIT_PLN} PLN`)\n"
+        f"Rozliczenie otwartych kuponow (z meczami dzis/jutro): okolice `{settle_txt}`\n"
+        f"Betclic Bez Podatku: AKO *{ako_share:.1f}%* (`{ako_pln:.0f}/{total_turnover:.0f} PLN`)\n"
+        f"Decyzja: *SKIP SESJI DZIENNEJ* â brak wystarczajacej plynnoÅci / kupony w toku do jutrzejszej nocy, nie pompujemy hajsu na sile.\n"
+        f"Okno skanu: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}`"
+    )
 
 
 def format_session_msg(
@@ -808,25 +921,57 @@ def send_tg(text: str) -> None:
             logger.warning("Blad wysylki na Telegram: %s", exc)
 
 
+def compute_session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datetime]:
+    if mode == "day":
+        start_dt = now_dt - timedelta(minutes=15)
+        end_of_day = now_dt.replace(hour=23, minute=59, second=59, microsecond=0)
+        horizon_dt = now_dt + timedelta(hours=DAY_HORIZON_HOURS)
+        end_dt = min(end_of_day, horizon_dt)
+        if end_dt <= start_dt:
+            end_dt = end_of_day
+        return start_dt, end_dt
+    if mode == "evening":
+        start_dt = now_dt - timedelta(minutes=30)
+        end_dt = now_dt + timedelta(hours=EVENING_HORIZON_HOURS)
+        return start_dt, end_dt
+    start_dt = now_dt - timedelta(hours=1)
+    end_dt = now_dt + timedelta(hours=NIGHT_HORIZON_HOURS)
+    return start_dt, end_dt
+
+
 def run_session(mode: str, instant_drop: bool = False) -> None:
     now = datetime.now(TZ)
     sess_key = session_key_for(mode, now)
     state = load_state()
     blocked = load_used_events()
+    start_dt, end_dt = compute_session_window(mode, now)
 
-    if mode == "day":
-        start_dt = now - timedelta(minutes=15)
-        end_dt = now.replace(hour=23, minute=59, second=59, microsecond=0)
-    elif mode == "evening":
-        start_dt = now - timedelta(minutes=30)
-        end_dt = now + timedelta(hours=18)
-    else:
-        start_dt = now - timedelta(hours=1)
-        end_dt = now + timedelta(hours=20)
+    cap_snap = get_capital_snapshot(state, now)
+    min_required_day_cash = float(MIN_COUPONS_PER_SESSION * UNIT_PLN * 2)
+
+    if mode == "day" and SKIP_DAY_WHEN_LOCKED:
+        if cap_snap["open_coupons_count"] > 0 or cap_snap["available_pln"] < min_required_day_cash:
+            logger.info(
+                "WALDEK pomijam sesje DAY (chronologia): open=%s locked=%.2f available=%.2f (wymagane>=%.2f)",
+                cap_snap["open_coupons_count"],
+                cap_snap["locked_pln"],
+                cap_snap["available_pln"],
+                min_required_day_cash,
+            )
+            if SEND_DAY_SKIP_NOTICE:
+                send_tg(format_day_locked_notice(start_dt, end_dt, state, cap_snap, instant_drop=instant_drop))
+            return
+
+    effective_cap_pln = MAX_SESSION_STAKE_PLN
+    if cap_snap["open_coupons_count"] > 0:
+        effective_cap_pln = int(min(float(MAX_SESSION_STAKE_PLN), cap_snap["available_pln"]))
+        if effective_cap_pln < MIN_COUPONS_PER_SESSION * UNIT_PLN:
+            logger.info("WALDEK zbyt malo wolnych srodkow (%s PLN) na pelna paczke sesji=%s", effective_cap_pln, mode)
+            return
 
     logger.info(
-        "WALDEK start sesji=%s instant=%s okno=%s..%s cap=%s PLN",
-        mode, instant_drop, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), MAX_SESSION_STAKE_PLN,
+        "WALDEK start sesji=%s instant=%s okno=%s..%s cap=%s PLN (open=%s)",
+        mode, instant_drop, start_dt.strftime("%d.%m %H:%M"), end_dt.strftime("%d.%m %H:%M"), effective_cap_pln, cap_snap["open_coupons_count"],
     )
     sports = fetch_sports()
     all_picks: List[Dict[str, Any]] = []
@@ -861,8 +1006,8 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
                     seen.add(pair)
                     all_picks.append(p)
 
-    coupons, used = compose_session_coupons(all_picks, blocked, state)
-    if len(coupons) < MIN_COUPONS_PER_SESSION:
+    coupons, used = compose_session_coupons(all_picks, blocked, state, max_stake_pln=effective_cap_pln)
+    if len(coupons) < MIN_COUPONS_PER_SESSION and ALLOW_EXTENDED_HORIZON_FALLBACK:
         for span_hours in (24, 48, 72):
             ext_start = now - timedelta(hours=2)
             ext_end = now + timedelta(hours=span_hours)
@@ -878,7 +1023,7 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
                 merged_map = {(p["event_id"], p["selection"]): p for p in all_picks}
                 for p in extra_picks:
                     merged_map.setdefault((p["event_id"], p["selection"]), p)
-                coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked, state)
+                coupons_ext, used_ext = compose_session_coupons(list(merged_map.values()), blocked, state, max_stake_pln=effective_cap_pln)
                 if len(coupons_ext) > len(coupons):
                     coupons, used = coupons_ext, used_ext
                     start_dt, end_dt = ext_start, ext_end
@@ -887,7 +1032,11 @@ def run_session(mode: str, instant_drop: bool = False) -> None:
 
     session_ako_pln = sum(c["stake_pln"] for c in coupons if c["type"] in ("AKO2", "AKO3"))
     session_single_pln = sum(c["stake_pln"] for c in coupons if c["type"] == "SINGLE")
-    updated_state = save_session_state(sess_key, blocked | used, session_ako_pln, session_single_pln) if used else state
+    updated_state = (
+        save_session_state(sess_key, blocked | used, session_ako_pln, session_single_pln, new_coupons=coupons, now_dt=now)
+        if used
+        else state
+    )
 
     logger.info("WALDEK wygenerowano kuponow: %s (zrodlowych selekcji: %s)", len(coupons), len(all_picks))
     send_tg(format_session_msg(mode, start_dt, end_dt, coupons, updated_state, instant_drop=instant_drop))
@@ -922,7 +1071,7 @@ def build_schedule_entries() -> List[Tuple[int, int, str, str]]:
 
 def main() -> None:
     logger.info(
-        "Start WALDEK ENGINE v22 (%s) | Bankroll %.2f -> %.0f PLN | Cap sesji: %s PLN | Dropsy: %02d:%02d, %02d:%02d, %02d:%02d (pre-scan -%d min)",
+        "Start WALDEK ENGINE v24 (%s) | Bankroll %.2f -> %.0f PLN | Cap sesji: %s PLN | Dropsy: %02d:%02d, %02d:%02d, %02d:%02d (pre-scan -%d min)",
         TZ, BANKROLL_START_PLN, BANKROLL_GOAL_PLN, MAX_SESSION_STAKE_PLN,
         DAY_DROP_HOUR, DAY_DROP_MINUTE, EVENING_DROP_HOUR, EVENING_DROP_MINUTE, NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE, PRE_SCAN_LEAD_MINUTES,
     )
