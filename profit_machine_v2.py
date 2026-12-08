@@ -48,9 +48,14 @@ PRE_SCAN_LEAD_MINUTES = int(os.getenv("PRE_SCAN_LEAD_MINUTES", "15"))
 SETTLE_BUFFER_MINUTES = int(os.getenv("SETTLE_BUFFER_MINUTES", "150"))
 SKIP_DAY_WHEN_LOCKED = os.getenv("SKIP_DAY_WHEN_LOCKED", "true").strip().lower() in ("1", "true", "yes", "on")
 SEND_DAY_SKIP_NOTICE = os.getenv("SEND_DAY_SKIP_NOTICE", "true").strip().lower() in ("1", "true", "yes", "on")
-DAY_HORIZON_HOURS = float(os.getenv("DAY_HORIZON_HOURS", "14.0"))
-EVENING_HORIZON_HOURS = float(os.getenv("EVENING_HORIZON_HOURS", "24.0"))
-NIGHT_HORIZON_HOURS = float(os.getenv("NIGHT_HORIZON_HOURS", "30.0"))
+
+# Twarde granice jednego bloku meczowego (slate) w czasie PL:
+# - day (10:00-19:29): tylko mecze startujace dzis do 23:59 PL
+# - evening (19:30): tylko dzisiejszy wieczor + dzisiejsza noc USA (max do 08:30 rano nastepnego dnia)
+# - night (23:15 lub restart nad ranem przed 10:00): tylko biezaca nocna kolejka (max do 08:30/10:00 rano), NIGDY nastepny dzien/wieczor!
+OVERNIGHT_SLATE_CUTOFF_HOUR = int(os.getenv("OVERNIGHT_SLATE_CUTOFF_HOUR", "8"))
+OVERNIGHT_SLATE_CUTOFF_MINUTE = int(os.getenv("OVERNIGHT_SLATE_CUTOFF_MINUTE", "30"))
+MAX_COUPON_SPAN_HOURS = float(os.getenv("MAX_COUPON_SPAN_HOURS", "7.5"))
 ALLOW_EXTENDED_HORIZON_FALLBACK = os.getenv("ALLOW_EXTENDED_HORIZON_FALLBACK", "false").strip().lower() in ("1", "true", "yes", "on")
 
 STATE_FILE = os.getenv("SESSION_STATE_FILE", "waldek_session_events.json").strip()
@@ -659,6 +664,14 @@ def build_coupon(
     }
 
 
+def _within_coupon_span(legs: List[Dict[str, Any]]) -> bool:
+    times = [x["commence"] for x in legs if isinstance(x.get("commence"), datetime)]
+    if len(times) < 2:
+        return True
+    span_h = (max(times) - min(times)).total_seconds() / 3600.0
+    return span_h <= MAX_COUPON_SPAN_HOURS
+
+
 def compose_session_coupons(
     picks: List[Dict[str, Any]],
     blocked: Set[str],
@@ -685,7 +698,7 @@ def compose_session_coupons(
     single_candidates: List[Dict[str, Any]] = []
 
     for a, b in combinations(ako_pool[:60], 2):
-        if a["event_id"] == b["event_id"]:
+        if a["event_id"] == b["event_id"] or not _within_coupon_span([a, b]):
             continue
         ako = round(float(a["odds"]) * float(b["odds"]), 2)
         if AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS:
@@ -702,7 +715,7 @@ def compose_session_coupons(
             )
 
     for a, b, c in combinations(ako_pool[:40], 3):
-        if len({a["event_id"], b["event_id"], c["event_id"]}) < 3:
+        if len({a["event_id"], b["event_id"], c["event_id"]}) < 3 or not _within_coupon_span([a, b, c]):
             continue
         ako = round(float(a["odds"]) * float(b["odds"]) * float(c["odds"]), 2)
         if AKO3_MIN_ODDS <= ako <= AKO3_MAX_ODDS:
@@ -785,7 +798,7 @@ def compose_session_coupons(
                 break
             ako = round(float(a["odds"]) * float(b["odds"]), 2)
             pair_ids = {a["event_id"], b["event_id"]}
-            if len(pair_ids) == 2 and AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS and not (pair_ids & used):
+            if len(pair_ids) == 2 and _within_coupon_span([a, b]) and AKO2_MIN_ODDS <= ako <= AKO2_MAX_ODDS and not (pair_ids & used):
                 cand = build_coupon(
                     "AKO2",
                     "AKO2 | BETCLIC 0% PODATKU",
@@ -820,14 +833,14 @@ def format_day_locked_notice(
     prefix = "INSTANT DROP - " if instant_drop else ""
     ako_share, ako_pln, total_turnover = get_betclic_ako_ratio(state)
     latest_settle: Optional[datetime] = cap_snapshot.get("latest_settle_dt")
-    settle_txt = latest_settle.strftime("%d.%m %H:%M") if isinstance(latest_settle, datetime) else "jutro w nocy"
+    settle_txt = latest_settle.strftime("%d.%m %H:%M") if isinstance(latest_settle, datetime) else "po zakonczeniu otwartych kuponow"
     return (
         f"*{prefix}WALDEK x BENTLEY [10:00 RANO PL â PAUZA / CHRONOLOGIA]*\n"
         f"Otwarte kupony: `{cap_snapshot.get('open_coupons_count', 0)}` | Zamrozone w grze: `{cap_snapshot.get('locked_pln', 0.0):.2f} PLN` | "
         f"Dostepne: `{cap_snapshot.get('available_pln', 0.0):.2f} PLN` (`1j = {UNIT_PLN} PLN`)\n"
-        f"Rozliczenie otwartych kuponow (z meczami dzis/jutro): okolice `{settle_txt}`\n"
+        f"Rozliczenie otwartych kuponow: okolice `{settle_txt}`\n"
         f"Betclic Bez Podatku: AKO *{ako_share:.1f}%* (`{ako_pln:.0f}/{total_turnover:.0f} PLN`)\n"
-        f"Decyzja: *SKIP SESJI DZIENNEJ* â brak wystarczajacej plynnoÅci / kupony w toku do jutrzejszej nocy, nie pompujemy hajsu na sile.\n"
+        f"Decyzja: *SKIP SESJI DZIENNEJ* â brak wystarczajacej plynnosci / otwarte kupony w toku, nie pompujemy stawek na sile.\n"
         f"Okno skanu: `{start_dt.strftime('%d.%m %H:%M')}` - `{end_dt.strftime('%d.%m %H:%M')}`"
     )
 
@@ -861,7 +874,7 @@ def format_session_msg(
         f"--------------------"
     )
     if not coupons:
-        return f"{head}\nPASS - brak selekcji spelniajacych rygor value bez dopychania na sile."
+        return f"{head}\nPASS - brak selekcji w tym oknie czasowym spelniajacych rygor value bez rozciagania na kolejny dzien."
 
     ako_cnt = sum(1 for c in coupons if c["type"] in ("AKO2", "AKO3"))
     sng_cnt = len(coupons) - ako_cnt
@@ -923,20 +936,34 @@ def send_tg(text: str) -> None:
 
 def compute_session_window(mode: str, now_dt: datetime) -> Tuple[datetime, datetime]:
     if mode == "day":
-        start_dt = now_dt - timedelta(minutes=15)
-        end_of_day = now_dt.replace(hour=23, minute=59, second=59, microsecond=0)
-        horizon_dt = now_dt + timedelta(hours=DAY_HORIZON_HOURS)
-        end_dt = min(end_of_day, horizon_dt)
-        if end_dt <= start_dt:
-            end_dt = end_of_day
+        # Tylko mecze startujace dzis do 23:59 PL (zero jutrzejszych meczow)
+        start_dt = now_dt - timedelta(minutes=10)
+        end_dt = now_dt.replace(hour=23, minute=59, second=59, microsecond=0)
         return start_dt, end_dt
-    if mode == "evening":
-        start_dt = now_dt - timedelta(minutes=30)
-        end_dt = now_dt + timedelta(hours=EVENING_HORIZON_HOURS)
-        return start_dt, end_dt
-    start_dt = now_dt - timedelta(hours=1)
-    end_dt = now_dt + timedelta(hours=NIGHT_HORIZON_HOURS)
-    return start_dt, end_dt
+
+    # Dla evening (19:30) i night (23:15 lub restart nad ranem przed 10:00):
+    # Jesli jest po polnocy (np. 05:17 rano), koniec biezacej kolejki nocnej jest DZIS o 08:30 rano (nie jutro!).
+    # Jesli jest wieczor (19:30 lub 23:15), koniec biezacej kolejki nocnej jest JUTRO o 08:30 rano (czyli dzisiejsza noc USA, nie jutrzejszy wieczor/noc!).
+    if now_dt.hour < DAY_DROP_HOUR:
+        slate_end = now_dt.replace(
+            hour=OVERNIGHT_SLATE_CUTOFF_HOUR,
+            minute=OVERNIGHT_SLATE_CUTOFF_MINUTE,
+            second=0,
+            microsecond=0,
+        )
+        if slate_end <= now_dt:
+            slate_end = now_dt.replace(hour=DAY_DROP_HOUR, minute=0, second=0, microsecond=0)
+    else:
+        next_morning = now_dt + timedelta(days=1)
+        slate_end = next_morning.replace(
+            hour=OVERNIGHT_SLATE_CUTOFF_HOUR,
+            minute=OVERNIGHT_SLATE_CUTOFF_MINUTE,
+            second=0,
+            microsecond=0,
+        )
+
+    start_dt = now_dt - timedelta(minutes=15)
+    return start_dt, slate_end
 
 
 def run_session(mode: str, instant_drop: bool = False) -> None:
@@ -1071,7 +1098,7 @@ def build_schedule_entries() -> List[Tuple[int, int, str, str]]:
 
 def main() -> None:
     logger.info(
-        "Start WALDEK ENGINE v24 (%s) | Bankroll %.2f -> %.0f PLN | Cap sesji: %s PLN | Dropsy: %02d:%02d, %02d:%02d, %02d:%02d (pre-scan -%d min)",
+        "Start WALDEK ENGINE v25 (%s) | Bankroll %.2f -> %.0f PLN | Cap sesji: %s PLN | Dropsy: %02d:%02d, %02d:%02d, %02d:%02d (pre-scan -%d min)",
         TZ, BANKROLL_START_PLN, BANKROLL_GOAL_PLN, MAX_SESSION_STAKE_PLN,
         DAY_DROP_HOUR, DAY_DROP_MINUTE, EVENING_DROP_HOUR, EVENING_DROP_MINUTE, NIGHT_DROP_HOUR, NIGHT_DROP_MINUTE, PRE_SCAN_LEAD_MINUTES,
     )
