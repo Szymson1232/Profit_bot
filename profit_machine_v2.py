@@ -25,7 +25,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("WALDEK_BENTLEY_ENGINE")
 
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "e29e6504f73f726f73d8843344bf0ca4").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "d434d3657fc0d92e0a293f754bd4d7a7").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "-1004306783026").strip()
 
