@@ -1,41 +1,38 @@
 import logging
 import math
+import os
+import sqlite3
 from datetime import datetime, timedelta, time
 import pytz
 import requests
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-from config import (
-    TELEGRAM_TOKEN,
-    CHAT_ID,
-    ODDS_API_KEY,
-    BOT_NAME,
-    TIMEZONE,
-    UNIT_VALUE,
-    DAY_SESSION_HOUR,
-    DAY_SESSION_MINUTE,
-    NIGHT_SESSION_HOUR,
-    NIGHT_SESSION_MINUTE,
-    RUN_ON_STARTUP,
-    MIN_COUPON_ODDS,
-    MIN_ODDS_AKO_LEG,
-    MIN_ODDS_SINGLE,
-    MAX_ODDS_SINGLE_LEG,
-    MIN_COUPONS_PER_SESSION,
-    MAX_COUPONS_PER_SESSION,
-)
-from database import (
-    init_db,
-    get_bankroll,
-    session_already_sent,
-    get_all_used_event_ids,
-    save_session_coupons,
-    get_pending_picks,
-    update_pick_status,
-    evaluate_pending_coupons,
-    get_global_stats,
-)
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm10rYbGo").strip()
+CHAT_ID = os.getenv("CHAT_ID", "-1004306783026").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "80abbbc41c0248d52cabeba960fc144d").strip()
+
+BOT_NAME = "BETON VIP"
+TIMEZONE = "Europe/Warsaw"
+INITIAL_BANKROLL = 500.0
+UNIT_VALUE = 20.0
+
+DAY_SESSION_HOUR = 6
+DAY_SESSION_MINUTE = 0
+
+NIGHT_SESSION_HOUR = 22
+NIGHT_SESSION_MINUTE = 0
+
+RUN_ON_STARTUP = os.getenv("RUN_ON_STARTUP", "true").strip().lower() == "true"
+
+MIN_COUPON_ODDS = 1.80
+MIN_ODDS_AKO_LEG = 1.20
+MIN_ODDS_SINGLE = 1.80
+MAX_ODDS_SINGLE_LEG = 2.35
+MIN_COUPONS_PER_SESSION = 2
+MAX_COUPONS_PER_SESSION = 4
+
+DB_PATH = os.getenv("DB_PATH", "beton_vip.db").strip()
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -44,8 +41,213 @@ logging.basicConfig(
 logger = logging.getLogger("BetonVIP")
 
 TZ = pytz.timezone(TIMEZONE)
-
 EXCLUDED_SPORT_PREFIXES = ("politics_", "entertainment_", "golf_")
+
+
+def get_conn():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT)")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS coupons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_date TEXT NOT NULL,
+            session_type TEXT NOT NULL,
+            coupon_type TEXT NOT NULL,
+            stake_units INTEGER NOT NULL,
+            stake_pln REAL NOT NULL,
+            total_odds REAL NOT NULL,
+            potential_win REAL NOT NULL,
+            status TEXT DEFAULT 'PENDING',
+            profit_pln REAL DEFAULT 0.0,
+            created_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS picks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            coupon_id INTEGER NOT NULL,
+            event_id TEXT NOT NULL,
+            sport_key TEXT NOT NULL,
+            sport_title TEXT NOT NULL,
+            home_team TEXT NOT NULL,
+            away_team TEXT NOT NULL,
+            commence_time TEXT NOT NULL,
+            market TEXT NOT NULL,
+            selection TEXT NOT NULL,
+            raw_outcome TEXT,
+            point REAL,
+            odds REAL NOT NULL,
+            status TEXT DEFAULT 'PENDING',
+            result_score TEXT,
+            FOREIGN KEY (coupon_id) REFERENCES coupons(id)
+        )
+    """)
+    cur.execute("SELECT value FROM state WHERE key = 'bankroll'")
+    if cur.fetchone() is None:
+        cur.execute("INSERT INTO state (key, value) VALUES ('bankroll', ?)", (str(INITIAL_BANKROLL),))
+    conn.commit()
+    conn.close()
+
+
+def get_bankroll() -> float:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT value FROM state WHERE key = 'bankroll'")
+    row = cur.fetchone()
+    conn.close()
+    return float(row["value"]) if row else INITIAL_BANKROLL
+
+
+def update_bankroll(delta: float) -> float:
+    new_val = round(get_bankroll() + delta, 2)
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE state SET value = ? WHERE key = 'bankroll'", (str(new_val),))
+    conn.commit()
+    conn.close()
+    return new_val
+
+
+def session_already_sent(session_date: str, session_type: str) -> bool:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) as cnt FROM coupons WHERE session_date = ? AND session_type = ?", (session_date, session_type))
+    cnt = cur.fetchone()["cnt"]
+    conn.close()
+    return cnt > 0
+
+
+def get_all_used_event_ids() -> set:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT DISTINCT event_id FROM picks")
+    rows = cur.fetchall()
+    conn.close()
+    return {r["event_id"] for r in rows}
+
+
+def save_session_coupons(session_date: str, session_type: str, coupons_data: list) -> list:
+    conn = get_conn()
+    cur = conn.cursor()
+    now_str = datetime.now(TZ).isoformat()
+    saved_ids = []
+    for c in coupons_data:
+        cur.execute(
+            "INSERT INTO coupons (session_date, session_type, coupon_type, stake_units, stake_pln, total_odds, potential_win, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
+            (session_date, session_type, c["coupon_type"], c["stake_units"], c["stake_pln"], c["total_odds"], c["potential_win"], now_str),
+        )
+        coupon_id = cur.lastrowid
+        saved_ids.append(coupon_id)
+        for p in c["picks"]:
+            cur.execute(
+                "INSERT INTO picks (coupon_id, event_id, sport_key, sport_title, home_team, away_team, commence_time, market, selection, raw_outcome, point, odds, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')",
+                (coupon_id, p["event_id"], p["sport_key"], p["sport_title"], p["home_team"], p["away_team"], p["commence_time"], p["market"], p["selection"], p.get("raw_outcome"), p.get("point"), p["odds"]),
+            )
+    conn.commit()
+    conn.close()
+    return saved_ids
+
+
+def get_pending_picks():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM picks WHERE status = 'PENDING'")
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
+
+def update_pick_status(pick_id: int, status: str, result_score: str):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE picks SET status = ?, result_score = ? WHERE id = ?", (status, result_score, pick_id))
+    conn.commit()
+    conn.close()
+
+
+def evaluate_pending_coupons() -> list:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM coupons WHERE status = 'PENDING'")
+    pending_coupons = [dict(r) for r in cur.fetchall()]
+    settled_notifications = []
+    for c in pending_coupons:
+        cur.execute("SELECT * FROM picks WHERE coupon_id = ?", (c["id"],))
+        picks = [dict(r) for r in cur.fetchall()]
+        statuses = [p["status"] for p in picks]
+        if "PENDING" in statuses:
+            continue
+        if "LOST" in statuses:
+            c_status = "LOST"
+            profit = -c["stake_pln"]
+            delta = -c["stake_pln"]
+        else:
+            effective_odds = 1.0
+            for p in picks:
+                if p["status"] == "WON":
+                    effective_odds *= p["odds"]
+            effective_odds = round(effective_odds, 2)
+            if all(s == "VOID" for s in statuses):
+                c_status = "VOID"
+                delta = 0.0
+                profit = 0.0
+            else:
+                c_status = "WON"
+                win_amount = round(c["stake_pln"] * effective_odds, 2)
+                delta = round(win_amount - c["stake_pln"], 2)
+                profit = delta
+        cur.execute("UPDATE coupons SET status = ?, profit_pln = ? WHERE id = ?", (c_status, profit, c["id"]))
+        conn.commit()
+        new_bankroll = update_bankroll(delta)
+        c["status"] = c_status
+        c["profit_pln"] = profit
+        c["picks"] = picks
+        c["new_bankroll"] = new_bankroll
+        settled_notifications.append(c)
+    conn.close()
+    return settled_notifications
+
+
+def get_global_stats() -> dict:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT status, COUNT(*) as cnt FROM picks GROUP BY status")
+    pick_counts = {r["status"]: r["cnt"] for r in cur.fetchall()}
+    won_picks = pick_counts.get("WON", 0)
+    lost_picks = pick_counts.get("LOST", 0)
+    void_picks = pick_counts.get("VOID", 0)
+    pending_picks = pick_counts.get("PENDING", 0)
+    decided_picks = won_picks + lost_picks
+    win_rate = round((won_picks / decided_picks) * 100, 1) if decided_picks > 0 else 0.0
+    cur.execute("SELECT COALESCE(SUM(stake_pln), 0) as total_staked FROM coupons WHERE status != 'PENDING'")
+    total_staked = float(cur.fetchone()["total_staked"])
+    cur.execute("SELECT COALESCE(SUM(profit_pln), 0) as net_profit FROM coupons WHERE status != 'PENDING'")
+    net_profit = round(float(cur.fetchone()["net_profit"]), 2)
+    roi = round((net_profit / total_staked) * 100, 1) if total_staked > 0 else 0.0
+    cur.execute("SELECT COALESCE(SUM(stake_pln), 0) as all_staked FROM coupons")
+    all_staked = float(cur.fetchone()["all_staked"])
+    cur.execute("SELECT COALESCE(SUM(stake_pln), 0) as ako_staked FROM coupons WHERE coupon_type = 'AKO2'")
+    ako_staked = float(cur.fetchone()["ako_staked"])
+    ako_share = round((ako_staked / all_staked) * 100, 1) if all_staked > 0 else 100.0
+    conn.close()
+    return {
+        "bankroll": get_bankroll(),
+        "won_picks": won_picks,
+        "lost_picks": lost_picks,
+        "void_picks": void_picks,
+        "pending_picks": pending_picks,
+        "win_rate": win_rate,
+        "net_profit": net_profit,
+        "roi": roi,
+        "ako_share": ako_share,
+    }
 
 
 def get_active_sports() -> list:
@@ -53,7 +255,6 @@ def get_active_sports() -> list:
     resp = requests.get(url, params={"apiKey": ODDS_API_KEY}, timeout=15)
     resp.raise_for_status()
     sports = resp.json()
-
     valid = []
     for s in sports:
         key = s.get("key", "")
@@ -67,17 +268,11 @@ def get_active_sports() -> list:
 
 def get_session_window(session_type: str, now_pl: datetime):
     if session_type == "DAY":
-        start_dt = max(
-            now_pl + timedelta(minutes=15),
-            now_pl.replace(hour=6, minute=15, second=0, microsecond=0),
-        )
+        start_dt = max(now_pl + timedelta(minutes=15), now_pl.replace(hour=6, minute=15, second=0, microsecond=0))
         end_dt = now_pl.replace(hour=21, minute=45, second=0, microsecond=0)
     else:
         base = now_pl if now_pl.hour >= 18 else now_pl - timedelta(days=1)
-        start_dt = max(
-            now_pl + timedelta(minutes=15),
-            base.replace(hour=22, minute=15, second=0, microsecond=0),
-        )
+        start_dt = max(now_pl + timedelta(minutes=15), base.replace(hour=22, minute=15, second=0, microsecond=0))
         end_dt = (base + timedelta(days=1)).replace(hour=5, minute=45, second=0, microsecond=0)
     return start_dt, end_dt
 
@@ -90,22 +285,13 @@ def format_point_str(pt: float, show_plus: bool = False) -> str:
 
 
 def analyze_event_quality(event: dict, sport_title: str) -> list:
-    """
-    Analizuje rÃ³Å¼norodne rynki z oferty:
-    - h2h (Results: 1 / 2)
-    - spreads (Handicapy azjatyckie i punktowe: -1.5, +1.5, -4.5 itd.)
-    - totals (Over / Under goli, punktÃ³w, gemÃ³w)
-    - team_totals (Over / Under goli lub punktÃ³w konkretnej druÅ¼yny)
-    """
     bookmakers = event.get("bookmakers", [])
     if len(bookmakers) < 3:
         return []
-
     home_team = event["home_team"]
     away_team = event["away_team"]
     candidates = []
 
-    # 1. RYNKI RESULTS (H2H: 1 / 2)
     h2h_odds_map = {}
     for bm in bookmakers:
         for m in bm.get("markets", []):
@@ -122,7 +308,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
             med_p = sorted(prices)[len(prices) // 2]
             median_prices[outcome_name] = med_p
             avg_probs[outcome_name] = 1.0 / med_p
-
         total_implied = sum(avg_probs.values())
         if 1.00 <= total_implied <= 1.075 and len(avg_probs) == len(h2h_odds_map):
             for outcome_name, raw_prob in avg_probs.items():
@@ -152,7 +337,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
                             "score": round(ev_score, 4),
                         })
 
-    # 2. RYNKI HANDICAP (SPREADS)
     spreads_map = {}
     for bm in bookmakers:
         for m in bm.get("markets", []):
@@ -172,7 +356,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
             a_prices = spreads_map.get((away_team, a_pt), [])
             if len(h_prices) < 3 or len(a_prices) < 3:
                 continue
-
             med_h = sorted(h_prices)[len(h_prices) // 2]
             med_a = sorted(a_prices)[len(a_prices) // 2]
             imp_sum = (1.0 / med_h) + (1.0 / med_a)
@@ -204,7 +387,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
                                 "score": round(ev_score, 4),
                             })
 
-    # 3. RYNKI OVER / UNDER (TOTALS)
     totals_map = {}
     for bm in bookmakers:
         for m in bm.get("markets", []):
@@ -221,11 +403,9 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
         under_prices = totals_map.get(("Under", pt), [])
         if len(over_prices) < 3 or len(under_prices) < 3:
             continue
-
         med_over = sorted(over_prices)[len(over_prices) // 2]
         med_under = sorted(under_prices)[len(under_prices) // 2]
         imp_sum = (1.0 / med_over) + (1.0 / med_under)
-
         if 1.00 <= imp_sum <= 1.07:
             for side, med_p, p_list in [("Over", med_over, over_prices), ("Under", med_under, under_prices)]:
                 true_prob = (1.0 / med_p) / imp_sum
@@ -233,7 +413,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
                     spread = (max(p_list) - min(p_list)) / med_p
                     if spread <= 0.12:
                         ev_score = (true_prob * med_p) + (true_prob * 0.36) - (spread * 0.5)
-                        side_pl = "Over" if side == "Over" else "Under"
                         pt_txt = format_point_str(pt, show_plus=False)
                         candidates.append({
                             "event_id": event["id"],
@@ -244,7 +423,7 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
                             "commence_time": event["commence_time"],
                             "market": "totals",
                             "market_label": "Over/Under",
-                            "selection": f"{side_pl} {pt_txt}",
+                            "selection": f"{side} {pt_txt}",
                             "raw_outcome": side,
                             "point": pt,
                             "odds": round(med_p, 2),
@@ -252,7 +431,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
                             "score": round(ev_score, 4),
                         })
 
-    # 4. RYNKI TEAM TOTALS (Over / Under druÅ¼yny)
     team_totals_map = {}
     for bm in bookmakers:
         for m in bm.get("markets", []):
@@ -270,11 +448,9 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
         under_prices = team_totals_map.get((team_name, "Under", pt), [])
         if len(over_prices) < 3 or len(under_prices) < 3:
             continue
-
         med_over = sorted(over_prices)[len(over_prices) // 2]
         med_under = sorted(under_prices)[len(under_prices) // 2]
         imp_sum = (1.0 / med_over) + (1.0 / med_under)
-
         if 1.00 <= imp_sum <= 1.075:
             for side, med_p, p_list in [("Over", med_over, over_prices), ("Under", med_under, under_prices)]:
                 true_prob = (1.0 / med_p) / imp_sum
@@ -302,7 +478,6 @@ def analyze_event_quality(event: dict, sport_title: str) -> list:
 
     if not candidates:
         return []
-
     candidates.sort(key=lambda x: x["score"], reverse=True)
     return [candidates[0]]
 
@@ -312,14 +487,11 @@ def fetch_quality_picks(session_type: str) -> list:
     start_dt, end_dt = get_session_window(session_type, now_pl)
     if start_dt >= end_dt:
         return []
-
     used_events = get_all_used_event_ids()
     sports = get_active_sports()
-
     all_candidates = []
     priority_keywords = ("soccer", "basketball", "icehockey", "tennis", "americanfootball", "baseball")
     sports.sort(key=lambda s: 0 if any(k in s["key"] for k in priority_keywords) else 1)
-
     for sp in sports:
         sport_key = sp["key"]
         sport_title = sp["title"]
@@ -339,17 +511,14 @@ def fetch_quality_picks(session_type: str) -> list:
                 resp = requests.get(url, params=params, timeout=12)
             if resp.status_code != 200:
                 continue
-
             events = resp.json()
             for ev in events:
                 if ev["id"] in used_events:
                     continue
-                best_for_event = analyze_event_quality(ev, sport_title)
-                all_candidates.extend(best_for_event)
+                all_candidates.extend(analyze_event_quality(ev, sport_title))
         except Exception as e:
-            logger.warning(f"BÅÄd pobierania {sport_key}: {e}")
+            logger.warning(f"Blad pobierania {sport_key}: {e}")
             continue
-
     all_candidates.sort(key=lambda x: x["score"], reverse=True)
     unique_picks = []
     seen_ids = set()
@@ -357,7 +526,6 @@ def fetch_quality_picks(session_type: str) -> list:
         if c["event_id"] not in seen_ids:
             seen_ids.add(c["event_id"])
             unique_picks.append(c)
-
     return unique_picks
 
 
@@ -382,7 +550,6 @@ def pop_valid_ako2_pair(available: list) -> tuple:
     legs = [p for p in available if p["odds"] >= MIN_ODDS_AKO_LEG]
     best_pair = None
     best_pair_score = -1.0
-
     for i in range(len(legs)):
         for j in range(i + 1, len(legs)):
             a, b = legs[i], legs[j]
@@ -393,10 +560,8 @@ def pop_valid_ako2_pair(available: list) -> tuple:
                 if pair_score > best_pair_score:
                     best_pair_score = pair_score
                     best_pair = (a, b, combined_odds)
-
     if not best_pair:
         return None
-
     a, b, combined_odds = best_pair
     available.remove(a)
     available.remove(b)
@@ -406,10 +571,8 @@ def pop_valid_ako2_pair(available: list) -> tuple:
 def build_betclic_tax_free_coupons(picks: list) -> list:
     if len(picks) < 3:
         return []
-
     pool = list(picks)
     coupons = []
-
     for _ in range(2):
         pair_res = pop_valid_ako2_pair(pool)
         if not pair_res:
@@ -426,16 +589,10 @@ def build_betclic_tax_free_coupons(picks: list) -> list:
             "stake_pln": stake,
             "potential_win": round(stake * tot_odds, 2),
         })
-
     if not coupons:
         return []
-
-    valid_singles = [
-        p for p in pool
-        if MIN_ODDS_SINGLE <= p["odds"] <= MAX_ODDS_SINGLE_LEG
-    ]
+    valid_singles = [p for p in pool if MIN_ODDS_SINGLE <= p["odds"] <= MAX_ODDS_SINGLE_LEG]
     max_singles = MAX_COUPONS_PER_SESSION - len(coupons)
-
     for sp in valid_singles[:max_singles]:
         pool.remove(sp)
         units = assign_units(sp["true_prob"], is_ako=False)
@@ -448,13 +605,10 @@ def build_betclic_tax_free_coupons(picks: list) -> list:
             "stake_pln": stake,
             "potential_win": round(stake * sp["odds"], 2),
         })
-
     if len(coupons) < MIN_COUPONS_PER_SESSION:
         return []
-
     ako_stake = sum(c["stake_pln"] for c in coupons if c["coupon_type"] == "AKO2")
     single_stake = sum(c["stake_pln"] for c in coupons if c["coupon_type"] == "SINGLE")
-
     if ako_stake < single_stake:
         for c in coupons:
             if c["coupon_type"] == "AKO2" and c["stake_units"] < 5:
@@ -466,11 +620,9 @@ def build_betclic_tax_free_coupons(picks: list) -> list:
                 ako_stake = sum(x["stake_pln"] for x in coupons if x["coupon_type"] == "AKO2")
                 if ako_stake >= single_stake:
                     break
-
     final_coupons = [c for c in coupons if c["total_odds"] >= MIN_COUPON_ODDS]
     if len(final_coupons) < MIN_COUPONS_PER_SESSION:
         return []
-
     return final_coupons
 
 
@@ -480,52 +632,41 @@ def format_session_message(session_type: str, session_date: str, coupons: list) 
     total_stake = sum(c["stake_pln"] for c in coupons)
     ako_stake = sum(c["stake_pln"] for c in coupons if c["coupon_type"] == "AKO2")
     ako_pct = round((ako_stake / total_stake) * 100, 1) if total_stake > 0 else 0
-
     lines = [
-        f"ð§  <b>{BOT_NAME} | {label}</b>",
-        f"ð Data: <b>{session_date}</b> | Bankroll: <b>{bankroll:.2f} zÅ</b>",
-        f"ð¡ Betclic Bez Podatku: <b>{ako_pct}% stawek w AKO2</b> | Min. kurs: <b>{MIN_COUPON_ODDS:.2f}</b>\n",
+        f"<b>{BOT_NAME} | {label}</b>",
+        f"Data: <b>{session_date}</b> | Bankroll: <b>{bankroll:.2f} zl</b>",
+        f"Betclic Bez Podatku: <b>{ako_pct}% stawek w AKO2</b> | Min. kurs: <b>{MIN_COUPON_ODDS:.2f}</b>\n",
     ]
-
     for idx, c in enumerate(coupons, start=1):
-        tag = "ð¥ GRUBA RYBA" if c["stake_units"] == 5 else ("ð QUALITY" if c["stake_units"] == 4 else "ð¯ STANDARD")
-        lines.append(
-            f"<b>KUPON #{idx} [{c['coupon_type']}] â {c['stake_units']}j ({c['stake_pln']:.0f} zÅ)</b> | {tag}"
-        )
+        tag = "GRUBA RYBA" if c["stake_units"] == 5 else ("QUALITY" if c["stake_units"] == 4 else "STANDARD")
+        lines.append(f"<b>KUPON #{idx} [{c['coupon_type']}] - {c['stake_units']}j ({c['stake_pln']:.0f} zl)</b> | {tag}")
         for p in c["picks"]:
             dt_utc = datetime.fromisoformat(p["commence_time"].replace("Z", "+00:00"))
             dt_pl = dt_utc.astimezone(TZ).strftime("%H:%M")
             lines.append(
-                f"  â¢ [{dt_pl}] <i>{p['sport_title']}</i>: <b>{p['home_team']} vs {p['away_team']}</b>\n"
-                f"    ð [{p['market_label']}] <b>{p['selection']}</b> @ <b>{p['odds']:.2f}</b>"
+                f"  - [{dt_pl}] <i>{p['sport_title']}</i>: <b>{p['home_team']} vs {p['away_team']}</b>\n"
+                f"    [{p['market_label']}] <b>{p['selection']}</b> @ <b>{p['odds']:.2f}</b>"
             )
-        lines.append(
-            f"  ð° Kurs ÅÄczny: <b>{c['total_odds']:.2f}</b> | EWK (0% podatku): <b>{c['potential_win']:.2f} zÅ</b>\n"
-        )
-
-    lines.append(f"ð ÅÄcznie w grze: <b>{total_stake:.0f} zÅ</b> ({int(total_stake // UNIT_VALUE)}j)")
+        lines.append(f"  Kurs laczny: <b>{c['total_odds']:.2f}</b> | EWK: <b>{c['potential_win']:.2f} zl</b>\n")
+    lines.append(f"Lacznie w grze: <b>{total_stake:.0f} zl</b> ({int(total_stake // UNIT_VALUE)}j)")
     return "\n".join(lines)
 
 
 async def run_session(context: ContextTypes.DEFAULT_TYPE, session_type: str, force: bool = False):
     now_pl = datetime.now(TZ)
     session_date = now_pl.strftime("%Y-%m-%d")
-
     if not force and session_already_sent(session_date, session_type):
-        logger.info(f"Sesja {session_type} na {session_date} juÅ¼ wysÅana â pomijam.")
+        logger.info(f"Sesja {session_type} na {session_date} juz wyslana - pomijam.")
         return
-
     picks = fetch_quality_picks(session_type)
     coupons = build_betclic_tax_free_coupons(picks)
-
     if not coupons:
         await context.bot.send_message(
             chat_id=CHAT_ID,
-            text=f"â ï¸ <b>{BOT_NAME}</b>: Brak wystarczajÄcej liczby pewnych spotkaÅ speÅniajÄcych kurs min. {MIN_COUPON_ODDS:.2f} oraz rygor jakoÅciowy na sesjÄ {session_type}. Czekamy na kolejnÄ turÄ.",
+            text=f"<b>{BOT_NAME}</b>: Brak wystarczajacej liczby pewnych spotkan spelniajacych kurs min. {MIN_COUPON_ODDS:.2f} na sesje {session_type}.",
             parse_mode="HTML",
         )
         return
-
     save_session_coupons(session_date, session_type, coupons)
     msg = format_session_message(session_type, session_date, coupons)
     await context.bot.send_message(chat_id=CHAT_ID, text=msg, parse_mode="HTML")
@@ -535,68 +676,44 @@ async def check_and_settle_results(context: ContextTypes.DEFAULT_TYPE):
     pending = get_pending_picks()
     if not pending:
         return
-
     sport_keys = set(p["sport_key"] for p in pending)
     completed_events = {}
-
     for sk in sport_keys:
         try:
             url = f"https://api.the-odds-api.com/v4/sports/{sk}/scores"
-            resp = requests.get(
-                url,
-                params={"apiKey": ODDS_API_KEY, "daysFrom": 2},
-                timeout=12,
-            )
+            resp = requests.get(url, params={"apiKey": ODDS_API_KEY, "daysFrom": 2}, timeout=12)
             if resp.status_code == 200:
                 for ev in resp.json():
                     if ev.get("completed"):
                         completed_events[ev["id"]] = ev
         except Exception as e:
-            logger.warning(f"BÅÄd pobierania wynikÃ³w {sk}: {e}")
-
+            logger.warning(f"Blad pobierania wynikow {sk}: {e}")
     for p in pending:
         ev = completed_events.get(p["event_id"])
         if not ev or not ev.get("scores"):
             continue
-
         scores = {s["name"]: float(s["score"]) for s in ev["scores"]}
         home_score = scores.get(p["home_team"])
         away_score = scores.get(p["away_team"])
         if home_score is None or away_score is None:
             continue
-
         score_str = f"{int(home_score)}:{int(away_score)}"
         status = "VOID"
-
         if p["market"] == "h2h":
             winner = p["home_team"] if home_score > away_score else (p["away_team"] if away_score > home_score else "Draw")
             target_team = p.get("raw_outcome") or ""
-            if target_team == winner:
-                status = "WON"
-            elif p["home_team"] in p["selection"] and winner == p["home_team"]:
-                status = "WON"
-            elif p["away_team"] in p["selection"] and winner == p["away_team"]:
+            if target_team == winner or (p["home_team"] in p["selection"] and winner == p["home_team"]) or (p["away_team"] in p["selection"] and winner == p["away_team"]):
                 status = "WON"
             else:
                 status = "LOST"
-
         elif p["market"] == "spreads":
             pt = float(p["point"])
             target_team = p.get("raw_outcome") or ""
             if target_team == p["home_team"] or p["home_team"] in p["selection"]:
-                adj_score = home_score + pt
-                opp_score = away_score
+                adj_score, opp_score = home_score + pt, away_score
             else:
-                adj_score = away_score + pt
-                opp_score = home_score
-
-            if adj_score == opp_score:
-                status = "VOID"
-            elif adj_score > opp_score:
-                status = "WON"
-            else:
-                status = "LOST"
-
+                adj_score, opp_score = away_score + pt, home_score
+            status = "VOID" if adj_score == opp_score else ("WON" if adj_score > opp_score else "LOST")
         elif p["market"] == "totals":
             total_goals = home_score + away_score
             pt = float(p["point"])
@@ -606,7 +723,6 @@ async def check_and_settle_results(context: ContextTypes.DEFAULT_TYPE):
                 status = "WON" if total_goals > pt else "LOST"
             else:
                 status = "WON" if total_goals < pt else "LOST"
-
         elif p["market"] == "team_totals":
             pt = float(p["point"])
             raw = p.get("raw_outcome") or ""
@@ -615,7 +731,6 @@ async def check_and_settle_results(context: ContextTypes.DEFAULT_TYPE):
             else:
                 t_name = p["home_team"] if p["home_team"] in p["selection"] else p["away_team"]
                 side = "Over" if "Over" in p["selection"] else "Under"
-
             team_goals = home_score if t_name == p["home_team"] else away_score
             if team_goals == pt:
                 status = "VOID"
@@ -623,28 +738,20 @@ async def check_and_settle_results(context: ContextTypes.DEFAULT_TYPE):
                 status = "WON" if team_goals > pt else "LOST"
             else:
                 status = "WON" if team_goals < pt else "LOST"
-
         update_pick_status(p["id"], status, score_str)
-
     settled_coupons = evaluate_pending_coupons()
     if settled_coupons:
         stats = get_global_stats()
         for c in settled_coupons:
-            icon = "â WYGRANY" if c["status"] == "WON" else ("ð ZWROT" if c["status"] == "VOID" else "â PRZEGRANY")
-            picks_lines = "\n".join(
-                [
-                    f"  â¢ {pk['home_team']} vs {pk['away_team']} ({pk['result_score']}) -> {pk['selection']} [{pk['status']}]"
-                    for pk in c["picks"]
-                ]
-            )
+            picks_lines = "\n".join([f"  - {pk['home_team']} vs {pk['away_team']} ({pk['result_score']}) -> {pk['selection']} [{pk['status']}]" for pk in c["picks"]])
             msg = (
-                f"ð <b>ROZLICZENIE KUPONU #{c['id']} [{c['coupon_type']}] â {icon}</b>\n"
+                f"<b>ROZLICZENIE KUPONU #{c['id']} [{c['coupon_type']}] - {c['status']}</b>\n"
                 f"{picks_lines}\n"
-                f"ðµ Stawka: <b>{c['stake_pln']:.0f} zÅ</b> | Wynik kuponu: <b>{c['profit_pln']:+.2f} zÅ</b>\n"
-                f"ð¦ Aktualny Bankroll: <b>{c['new_bankroll']:.2f} zÅ</b>\n\n"
-                f"ð <b>STATYSTYKI PICKÃW (WSZYSTKIE):</b>\n"
-                f"  â¢ Trafione: <b>{stats['won_picks']}</b> | Nietrafione: <b>{stats['lost_picks']}</b> | Zwroty: <b>{stats['void_picks']}</b>\n"
-                f"  â¢ SkutecznoÅÄ pickÃ³w: <b>{stats['win_rate']}%</b> | Zysk netto: <b>{stats['net_profit']:+.2f} zÅ</b> (ROI: {stats['roi']}%)"
+                f"Stawka: <b>{c['stake_pln']:.0f} zl</b> | Wynik: <b>{c['profit_pln']:+.2f} zl</b>\n"
+                f"Bankroll: <b>{c['new_bankroll']:.2f} zl</b>\n\n"
+                f"<b>STATYSTYKI PICKOW:</b>\n"
+                f"Trafione: <b>{stats['won_picks']}</b> | Nietrafione: <b>{stats['lost_picks']}</b> | Zwroty: <b>{stats['void_picks']}</b>\n"
+                f"Skutecznosc: <b>{stats['win_rate']}%</b> | Zysk netto: <b>{stats['net_profit']:+.2f} zl</b> (ROI: {stats['roi']}%)"
             )
             await context.bot.send_message(chat_id=CHAT_ID, text=msg, parse_mode="HTML")
 
@@ -652,27 +759,27 @@ async def check_and_settle_results(context: ContextTypes.DEFAULT_TYPE):
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     stats = get_global_stats()
     msg = (
-        f"ð <b>{BOT_NAME} â PODSUMOWANIE GLOBALNE</b>\n\n"
-        f"ð¦ Bankroll: <b>{stats['bankroll']:.2f} zÅ</b> (Start: 500.00 zÅ)\n"
-        f"ð° Zysk / Strata: <b>{stats['net_profit']:+.2f} zÅ</b> (ROI: <b>{stats['roi']}%</b>)\n\n"
-        f"ð¯ <b>Statystyki wszystkich pickÃ³w:</b>\n"
-        f"  â¢ Trafione (WON): <b>{stats['won_picks']}</b>\n"
-        f"  â¢ Nietrafione (LOST): <b>{stats['lost_picks']}</b>\n"
-        f"  â¢ Zwroty (VOID): <b>{stats['void_picks']}</b>\n"
-        f"  â¢ W grze (PENDING): <b>{stats['pending_picks']}</b>\n"
-        f"  â¢ SkutecznoÅÄ: <b>{stats['win_rate']}%</b>\n\n"
-        f"ð¡ UdziaÅ AKO w stawkach (Betclic 0%): <b>{stats['ako_share']}%</b>"
+        f"<b>{BOT_NAME} - PODSUMOWANIE GLOBALNE</b>\n\n"
+        f"Bankroll: <b>{stats['bankroll']:.2f} zl</b> (Start: 500.00 zl)\n"
+        f"Zysk / Strata: <b>{stats['net_profit']:+.2f} zl</b> (ROI: <b>{stats['roi']}%</b>)\n\n"
+        f"<b>Statystyki wszystkich pickow:</b>\n"
+        f"Trafione (WON): <b>{stats['won_picks']}</b>\n"
+        f"Nietrafione (LOST): <b>{stats['lost_picks']}</b>\n"
+        f"Zwroty (VOID): <b>{stats['void_picks']}</b>\n"
+        f"W grze (PENDING): <b>{stats['pending_picks']}</b>\n"
+        f"Skutecznosc: <b>{stats['win_rate']}%</b>\n\n"
+        f"Udzial AKO w stawkach: <b>{stats['ako_share']}%</b>"
     )
     await update.message.reply_text(msg, parse_mode="HTML")
 
 
 async def cmd_sesja_dzien(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("â³ AnalizujÄ peÅnÄ ofertÄ (Results, Handicapy, Over/Under) na sesjÄ dziennÄ...")
+    await update.message.reply_text("Analizuje oferte (Result, Handicap, Over/Under) na sesje dzienna...")
     await run_session(context, "DAY", force=True)
 
 
 async def cmd_sesja_noc(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("â³ AnalizujÄ peÅnÄ ofertÄ (Results, Handicapy, Over/Under) na sesjÄ nocnÄ...")
+    await update.message.reply_text("Analizuje oferte (Result, Handicap, Over/Under) na sesje nocna...")
     await run_session(context, "NIGHT", force=True)
 
 
@@ -687,28 +794,14 @@ async def startup_job(context: ContextTypes.DEFAULT_TYPE):
 def main():
     init_db()
     app = Application.builder().token(TELEGRAM_TOKEN).build()
-
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("dzien", cmd_sesja_dzien))
     app.add_handler(CommandHandler("noc", cmd_sesja_noc))
-
     jq = app.job_queue
-
-    jq.run_daily(
-        lambda ctx: run_session(ctx, "DAY", force=False),
-        time=time(hour=DAY_SESSION_HOUR, minute=DAY_SESSION_MINUTE, tzinfo=TZ),
-        name="day_session",
-    )
-
-    jq.run_daily(
-        lambda ctx: run_session(ctx, "NIGHT", force=False),
-        time=time(hour=NIGHT_SESSION_HOUR, minute=NIGHT_SESSION_MINUTE, tzinfo=TZ),
-        name="night_session",
-    )
-
+    jq.run_daily(lambda ctx: run_session(ctx, "DAY", force=False), time=time(hour=DAY_SESSION_HOUR, minute=DAY_SESSION_MINUTE, tzinfo=TZ), name="day_session")
+    jq.run_daily(lambda ctx: run_session(ctx, "NIGHT", force=False), time=time(hour=NIGHT_SESSION_HOUR, minute=NIGHT_SESSION_MINUTE, tzinfo=TZ), name="night_session")
     jq.run_repeating(check_and_settle_results, interval=1200, first=60, name="settle_results")
     jq.run_once(startup_job, when=5)
-
     logger.info("Beton VIP uruchomiony!")
     app.run_polling()
 
