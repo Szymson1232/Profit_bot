@@ -1,7 +1,8 @@
 import os
 
 # Klucze API z Railway Variables (z fallbackiem do wartości z Twojego screena)
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm10rYbGo")
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "
+9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm1OrYbGo")
 CHAT_ID = os.getenv("CHAT_ID", "-1004306783026")
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "80abbbc41c0248d52cabeba960fc144d")
 
