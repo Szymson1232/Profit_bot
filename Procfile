@@ -1,1 +1,1 @@
-worker: python value_bot_local.py
+worker: python profit_machine_v2.py
