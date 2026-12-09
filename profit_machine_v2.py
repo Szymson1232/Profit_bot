@@ -8,7 +8,7 @@ import requests
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAG8GBtZ4DSm2f-xtxGCvdNvhBxm10rYbGo").strip()
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAFCoA3N-65si-ucvDqUE6O7RPS4cbOb1uw").strip()
 CHAT_ID = os.getenv("CHAT_ID", "-1004306783026").strip()
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "80abbbc41c0248d52cabeba960fc144d").strip()
 
