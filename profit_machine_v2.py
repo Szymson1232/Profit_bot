@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """
 BETON VIP - Zautomatyzowany silnik selekcji i rozliczania kuponow pod Betclic (0% podatku).
-Wersja v3.3 (SHARP SNIPER BALANCED):
-- Przywrocenie NCAA (ncaab / wncaab) oraz NBA w pelnej puli koszykowki (nadal bez toksycznego NBL).
-- Pozostawienie szerokiej puli rozgrywek w 4 dyscyplinach (Tenis, Hokej, Koszykowka, Futbol Amerykanski),
-  zeby zawsze bylo z czego wybierac i nie blokowac meczow w NCAA/NBA.
-- Zachowanie ostrej selekcji jakosciowej (no-vig consensus z uwzglednieniem sharp bukmacherow,
-  dodatnie EV, niska marza, rozsadny rozrzut kursow, limity blowoutow, czyste linie polowkowe .5).
-- Kupony hybrydowe w AKO2 + /stats + /rozlicz + cel PS5 (3000 zl).
+Wersja v3.5 (SHARP SNIPER TUNED):
+- Odblokowanie zbyt restrykcyjnych progow (marza, liczba bukmacherow na rynek, spread, EV, horyzont czasowy),
+  ktore powodowaly puste wyniki przy odpalaniu /noc i /dzien.
+- Zachowanie czystej puli 4 dyscyplin (Tenis, Hokej, Koszykowka w tym NBA/NCAA bez NBL, Futbol Amerykanski),
+  czyste linie polowkowe .5, limity blowoutow, 1 najlepszy pick na mecz oraz kupony hybrydowe AKO2 + SINGLE.
 """
 
 import logging
@@ -44,29 +42,29 @@ START_BANKROLL = float(os.getenv("START_BANKROLL", "500.0"))
 GOAL_BANKROLL = float(os.getenv("GOAL_BANKROLL", "3000.0"))
 UNIT_VALUE = float(os.getenv("UNIT_VALUE", "20.0"))  # 1j = 20 zl -> 1j-5j = 20-100 zl
 MIN_COUPON_ODDS = float(os.getenv("MIN_COUPON_ODDS", "1.80"))
-MIN_LEG_ODDS = float(os.getenv("MIN_LEG_ODDS", "1.25"))
-MAX_LEG_ODDS = float(os.getenv("MAX_LEG_ODDS", "2.75"))
+MIN_LEG_ODDS = float(os.getenv("MIN_LEG_ODDS", "1.20"))
+MAX_LEG_ODDS = float(os.getenv("MAX_LEG_ODDS", "3.20"))
 MIN_AKO_STAKE_SHARE = float(os.getenv("MIN_AKO_STAKE_SHARE", "0.50"))
 
 # ==============================================================================
-# FILTRY QUALITY PICKOW (ZBALANSOWANE POD DUZA PULE MECZOW: NBA, NCAA, TENIS, HOKEJ, NFL)
+# FILTRY QUALITY PICKOW (DOSTROJONE POD REALNE KURSY I MARZE NA THE ODDS API)
 # ==============================================================================
-MIN_BOOKMAKERS_PER_MARKET = int(os.getenv("MIN_BOOKMAKERS_PER_MARKET", "3"))
+MIN_BOOKMAKERS_PER_MARKET = int(os.getenv("MIN_BOOKMAKERS_PER_MARKET", "2"))
 
-MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.075"))
-MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.085"))
+MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.115"))
+MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.125"))
 
-MIN_H2H_TRUE_PROB = float(os.getenv("MIN_H2H_TRUE_PROB", "0.50"))
-MIN_MARKET_TRUE_PROB = float(os.getenv("MIN_MARKET_TRUE_PROB", "0.49"))
+MIN_H2H_TRUE_PROB = float(os.getenv("MIN_H2H_TRUE_PROB", "0.45"))
+MIN_MARKET_TRUE_PROB = float(os.getenv("MIN_MARKET_TRUE_PROB", "0.44"))
 
-MAX_MARKET_SPREAD = float(os.getenv("MAX_MARKET_SPREAD", "0.16"))
-MIN_EDGE_EV = float(os.getenv("MIN_EDGE_EV", "0.000"))
+MAX_MARKET_SPREAD = float(os.getenv("MAX_MARKET_SPREAD", "0.35"))
+MIN_EDGE_EV = float(os.getenv("MIN_EDGE_EV", "-0.04"))
 
 # Maksymalne rozmiary handicapow (odcinamy tylko skrajne blowouty)
-MAX_ABS_SPREAD_BASKETBALL = float(os.getenv("MAX_ABS_SPREAD_BASKETBALL", "14.5"))
-MAX_ABS_SPREAD_ICEHOCKEY = float(os.getenv("MAX_ABS_SPREAD_ICEHOCKEY", "2.5"))
-MAX_ABS_SPREAD_FOOTBALL = float(os.getenv("MAX_ABS_SPREAD_FOOTBALL", "13.5"))
-MAX_ABS_SPREAD_TENNIS = float(os.getenv("MAX_ABS_SPREAD_TENNIS", "5.5"))
+MAX_ABS_SPREAD_BASKETBALL = float(os.getenv("MAX_ABS_SPREAD_BASKETBALL", "16.5"))
+MAX_ABS_SPREAD_ICEHOCKEY = float(os.getenv("MAX_ABS_SPREAD_ICEHOCKEY", "3.5"))
+MAX_ABS_SPREAD_FOOTBALL = float(os.getenv("MAX_ABS_SPREAD_FOOTBALL", "16.5"))
+MAX_ABS_SPREAD_TENNIS = float(os.getenv("MAX_ABS_SPREAD_TENNIS", "6.5"))
 
 SHARP_BOOKMAKERS = {
     "pinnacle",
@@ -342,7 +340,7 @@ async def collect_candidates(session_type: str) -> List[Dict[str, Any]]:
     now_utc = datetime.now(timezone.utc)
     now_warsaw = now_utc.astimezone(TZ_WARSAW)
 
-    horizon_hours = 18 if session_type == "NIGHT" else 16
+    horizon_hours = 28 if session_type == "NIGHT" else 24
     used_events = get_used_event_ids()
     candidates: List[Dict[str, Any]] = []
 
@@ -367,7 +365,7 @@ async def collect_candidates(session_type: str) -> List[Dict[str, Any]]:
                 except ValueError:
                     continue
 
-                if commence_dt <= now_utc + timedelta(minutes=10):
+                if commence_dt <= now_utc + timedelta(minutes=5):
                     continue
                 if commence_dt > now_utc + timedelta(hours=horizon_hours):
                     continue
@@ -411,14 +409,14 @@ def compute_weighted_market_odds(quotes: List[Tuple[str, float]]) -> Tuple[float
 
     for bm_key, price in quotes:
         is_sharp = bm_key.lower() in SHARP_BOOKMAKERS
-        w = 2.2 if is_sharp else 1.0
+        w = 2.0 if is_sharp else 1.0
         if is_sharp:
             sharp_count += 1
         weighted_sum += price * w
         total_weight += w
 
     w_avg = weighted_sum / total_weight if total_weight > 0 else prices_only[0]
-    idx = min(len(prices_only) - 1, int(len(prices_only) * 0.65))
+    idx = min(len(prices_only) - 1, int(len(prices_only) * 0.60))
     ref_odds = prices_only[idx]
     return w_avg, ref_odds, sharp_count
 
@@ -479,7 +477,7 @@ def evaluate_event_markets(
                             + (ev * 160.0)
                             + (sharp_cnt * 1.0)
                             + (len(raw_prices) * 0.35)
-                            - (spread * 30.0)
+                            - (spread * 25.0)
                         )
                         found.append(
                             {
@@ -572,7 +570,7 @@ def evaluate_event_markets(
                         + (ev * 160.0)
                         + (sharp_cnt * 1.0)
                         + (len(raw_prices) * 0.35)
-                        - (spread * 30.0)
+                        - (spread * 25.0)
                     )
 
                     found.append(
@@ -1222,7 +1220,7 @@ async def post_init(application: Application) -> None:
 
     scheduler.start()
     application.bot_data["scheduler"] = scheduler
-    logger.info("Beton VIP [SHARP SNIPER v3.3] uruchomiony!")
+    logger.info("Beton VIP [SHARP SNIPER v3.5] uruchomiony!")
 
 
 def main() -> None:
