@@ -37,7 +37,7 @@ TZ_WARSAW = ZoneInfo("Europe/Warsaw")
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAFCoA3N-65si-ucvDqUE6O7RPS4cbOb1uw").strip()
 CHAT_ID = os.getenv("CHAT_ID", "-1004306783026").strip()
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "966c0cd245c87f07992b355cc3101607").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "0ce450e5d402edaa77c3f271e1799223").strip()
 DB_PATH = os.getenv("DB_PATH", "beton_vip.db").strip()
 
 START_BANKROLL = float(os.getenv("START_BANKROLL", "500.0"))
