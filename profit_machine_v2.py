@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
 BETON VIP - Zautomatyzowany silnik selekcji i rozliczania kuponow pod Betclic (0% podatku).
-Wersja v2.2: poprawione znaki nowej linii (\n) w stringach oraz lekko poluzowane filtry
-jakosciowe i kursowe (np. pod puchary i wczesne rynki).
+Wersja v2.4:
+- Wpisany nowy domyslny klucz ODDS_API_KEY
+- Wykluczenie handicapow azjatyckich (cwiartkowych .25/.75, calkowitych .0 oraz dowolnych spreads w pilce noznej)
+- Zachowanie standardowych handicapow polowkowych (.5, np. -1.5, +4.5) w koszykowce/hokeju
+- Zachowanie polowkowych linii Over/Under (.5) w totals i team_totals
+- Lekko poluzowane progi jakosciowe pod puchary i wczesne rynki
 """
 
 import logging
@@ -31,7 +35,7 @@ TZ_WARSAW = ZoneInfo("Europe/Warsaw")
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAFCoA3N-65si-ucvDqUE6O7RPS4cbOb1uw").strip()
 CHAT_ID = os.getenv("CHAT_ID", "-1004306783026").strip()
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "966c0cd245c87f07992b355cc3101607").strip()
 DB_PATH = os.getenv("DB_PATH", "beton_vip.db").strip()
 
 START_BANKROLL = float(os.getenv("START_BANKROLL", "500.0"))
@@ -40,7 +44,7 @@ MIN_COUPON_ODDS = float(os.getenv("MIN_COUPON_ODDS", "1.80"))
 MIN_LEG_ODDS = float(os.getenv("MIN_LEG_ODDS", "1.20"))
 MIN_AKO_STAKE_SHARE = float(os.getenv("MIN_AKO_STAKE_SHARE", "0.50"))
 
-# Lekko poluzowane progi jakosci (z zachowaniem wysokich standardow)
+# Progi jakosci (z zachowaniem wysokich standardow)
 MIN_H2H_TRUE_PROB = float(os.getenv("MIN_H2H_TRUE_PROB", "0.45"))
 MIN_MARKET_TRUE_PROB = float(os.getenv("MIN_MARKET_TRUE_PROB", "0.46"))
 MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.10"))
@@ -70,6 +74,15 @@ def get_sports_list() -> List[str]:
         return DEFAULT_SPORTS
     items = [s.strip() for s in raw.split(",") if s.strip()]
     return items or DEFAULT_SPORTS
+
+
+def is_clean_half_line(point: float) -> bool:
+    """
+    Akceptuje wylacznie linie polowkowe (.5, np. -1.5, +3.5, 2.5, 215.5).
+    Odrzuca linie calkowite (.0, np. -1.0, +2.0, 2.0) oraz azjatyckie cwiartkowe (.25, .75).
+    """
+    frac = round(abs(point) % 1.0, 2)
+    return frac == 0.5
 
 
 # ==============================================================================
@@ -306,6 +319,7 @@ def evaluate_event_markets(
     bookmakers: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     found: List[Dict[str, Any]] = []
+    is_soccer = sport_key.startswith("soccer_")
 
     # 1. Rynek H2H (bez remisow)
     h2h_quotes: Dict[str, List[float]] = {}
@@ -349,8 +363,12 @@ def evaluate_event_markets(
                             }
                         )
 
-    # 2. Rynki liniowe: spreads, totals, team_totals
-    for mkt_key in ("spreads", "totals", "team_totals"):
+    # 2. Rynki liniowe:
+    # - w pilce noznej pomijamy calkowicie spreads (w The Odds API to handicapy azjatyckie, w Betclic sa europejskie 3-drogowe)
+    # - we wszystkich sportach dopuszczamy wylacznie linie polowkowe (.5), zero linii calkowitych (.0) i cwiartkowych (.25/.75)
+    allowed_linear_markets = ("totals", "team_totals") if is_soccer else ("spreads", "totals", "team_totals")
+
+    for mkt_key in allowed_linear_markets:
         grouped: Dict[Tuple[str, float], List[float]] = {}
         for bm in bookmakers:
             for mkt in bm.get("markets") or []:
@@ -367,7 +385,10 @@ def evaluate_event_markets(
                         or not isinstance(point, (int, float))
                     ):
                         continue
-                    grouped.setdefault((str(name), float(point)), []).append(float(price))
+                    pt_val = float(point)
+                    if not is_clean_half_line(pt_val):
+                        continue
+                    grouped.setdefault((str(name), pt_val), []).append(float(price))
 
         by_point: Dict[float, List[Tuple[str, List[float]]]] = {}
         for (name, pt), prices in grouped.items():
