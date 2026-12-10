@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """
 BETON VIP - Zautomatyzowany silnik selekcji i rozliczania kuponow pod Betclic (0% podatku).
-Wersja v2.1: lekko poluzowane filtry jakosciowe i kursowe (np. pod puchary i wczesne rynki),
-z zachowaniem dyscypliny bankrolla, wymogu min. 1.80 kursu oraz min. 50% udzialu stawek w AKO2.
+Wersja v2.2: poprawione znaki nowej linii (\n) w stringach oraz lekko poluzowane filtry
+jakosciowe i kursowe (np. pod puchary i wczesne rynki).
 """
 
-import asyncio
 import logging
 import os
 import sqlite3
@@ -113,12 +112,12 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             session_type TEXT NOT NULL,
             session_date TEXT NOT NULL,
-            coupon_type TEXT NOT NULL, -- SINGLE lub AKO2
+            coupon_type TEXT NOT NULL,
             stake_units REAL NOT NULL,
             stake_pln REAL NOT NULL,
             total_odds REAL NOT NULL,
             potential_return_pln REAL NOT NULL,
-            status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING, WON, LOST, VOID
+            status TEXT NOT NULL DEFAULT 'PENDING',
             pnl_pln REAL NOT NULL DEFAULT 0.0,
             created_at TEXT NOT NULL,
             settled_at TEXT
@@ -135,12 +134,12 @@ def init_db() -> None:
             sport_key TEXT NOT NULL,
             match_title TEXT NOT NULL,
             commence_time TEXT NOT NULL,
-            market_key TEXT NOT NULL, -- h2h, spreads, totals, team_totals
+            market_key TEXT NOT NULL,
             selection_label TEXT NOT NULL,
             point REAL,
             odds REAL NOT NULL,
             true_prob REAL NOT NULL,
-            status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING, WON, LOST, VOID
+            status TEXT NOT NULL DEFAULT 'PENDING',
             FOREIGN KEY (coupon_id) REFERENCES coupons(id)
         )
         """
@@ -201,7 +200,7 @@ def get_used_event_ids() -> set:
 
 
 # ==============================================================================
-# POBIERANIE KURSOÌW I WYNIKOW Z THE ODDS API
+# POBIERANIE KURSOW I WYNIKOW Z THE ODDS API
 # ==============================================================================
 async def fetch_sport_odds(client: httpx.AsyncClient, sport_key: str) -> List[Dict[str, Any]]:
     if not ODDS_API_KEY:
@@ -235,16 +234,10 @@ async def fetch_sport_odds(client: httpx.AsyncClient, sport_key: str) -> List[Di
 
 
 async def collect_candidates(session_type: str) -> List[Dict[str, Any]]:
-    """
-    Zbiera i ocenia kandydatow pod sesje DAY lub NIGHT.
-    """
     now_utc = datetime.now(timezone.utc)
     now_warsaw = now_utc.astimezone(TZ_WARSAW)
 
-    if session_type == "NIGHT":
-        horizon_hours = 20
-    else:
-        horizon_hours = 16
+    horizon_hours = 20 if session_type == "NIGHT" else 16
 
     used_events = get_used_event_ids()
     sports = get_sports_list()
@@ -266,7 +259,6 @@ async def collect_candidates(session_type: str) -> List[Dict[str, Any]]:
                 except ValueError:
                     continue
 
-                # Pomijamy mecze juz zaczete lub zbyt odlegle
                 if commence_dt <= now_utc + timedelta(minutes=10):
                     continue
                 if commence_dt > now_utc + timedelta(hours=horizon_hours):
@@ -293,7 +285,6 @@ async def collect_candidates(session_type: str) -> List[Dict[str, Any]]:
                 )
                 candidates.extend(ev_candidates)
 
-    # Sortujemy po jakosci (wyzsze true_prob i nizszy spread)
     candidates.sort(key=lambda c: (c["true_prob"], -c["spread"]), reverse=True)
     logger.info(
         "Sesja %s (%s): znaleziono %d kandydatow po filtrach",
@@ -314,9 +305,6 @@ def evaluate_event_markets(
     local_kickoff: str,
     bookmakers: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """
-    Ocenia rynki h2h, spreads, totals oraz team_totals ze lekko poluzowanymi progami.
-    """
     found: List[Dict[str, Any]] = []
 
     # 1. Rynek H2H (bez remisow)
@@ -381,7 +369,6 @@ def evaluate_event_markets(
                         continue
                     grouped.setdefault((str(name), float(point)), []).append(float(price))
 
-        # Grupujemy po linii (point) aby oszacowac marze pary
         by_point: Dict[float, List[Tuple[str, List[float]]]] = {}
         for (name, pt), prices in grouped.items():
             if len(prices) >= MIN_BOOKMAKERS_PER_MARKET:
@@ -432,26 +419,18 @@ def evaluate_event_markets(
 # BUDOWANIE KUPONOW (AKO2 + SINGLE, MIN 1.80, MIN 50% STAWEK W AKO2)
 # ==============================================================================
 def calculate_unit_stake(bankroll: float, confidence: float) -> float:
-    """
-    Zwraca stawke w jednostkach (1j - 5j), bazujac na aktualnym bankrollu.
-    """
     base_units = 2.0
     if confidence >= 0.56:
         base_units = 3.0
     elif confidence >= 0.62:
         base_units = 4.0
 
-    # Skalowanie gdy bankroll mocno wzrosnie lub spadnie
     scale = bankroll / START_BANKROLL if START_BANKROLL > 0 else 1.0
     units = round(base_units * max(0.5, min(2.0, scale)) * 2) / 2.0
     return max(1.0, min(5.0, units))
 
 
 def build_coupons(candidates: List[Dict[str, Any]], bankroll: float) -> List[Dict[str, Any]]:
-    """
-    SkÅada kupony AKO2 (min. 2 rozne mecze, kazda noga >= MIN_LEG_ODDS, kurs laczny >= MIN_COUPON_ODDS)
-    oraz SINGLE (kurs >= MIN_COUPON_ODDS), pilnujac min. 50% udzialu stawek w AKO2.
-    """
     if not candidates or bankroll < UNIT_VALUE:
         return []
 
@@ -459,7 +438,6 @@ def build_coupons(candidates: List[Dict[str, Any]], bankroll: float) -> List[Dic
     ako_coupons: List[Dict[str, Any]] = []
     single_coupons: List[Dict[str, Any]] = []
 
-    # Najpierw budujemy do 2 kuponow AKO2
     for _ in range(2):
         available = [c for c in candidates if c["event_id"] not in used_events and c["odds"] >= MIN_LEG_ODDS]
         if len(available) < 2:
@@ -499,7 +477,6 @@ def build_coupons(candidates: List[Dict[str, Any]], bankroll: float) -> List[Dic
 
     ako_stake_total = sum(c["stake_pln"] for c in ako_coupons)
 
-    # Nastepnie do 2 kuponow SINGLE (z kursem >= MIN_COUPON_ODDS), zachowujac >= 50% stawek w AKO2
     for c in candidates:
         if len(single_coupons) >= 2:
             break
@@ -612,8 +589,7 @@ def format_session_message(
         lines.append(f" Kurs laczny: {cp['total_odds']:.2f} | EWK: {cp['potential_return_pln']:.2f} zl")
         lines.append("")
 
-    return "
-".join(lines).strip()
+    return "\n".join(lines).strip()
 
 
 # ==============================================================================
@@ -706,7 +682,6 @@ async def settle_results_job(context: Optional[ContextTypes.DEFAULT_TYPE] = None
                     (outcome_status, pr["id"]),
                 )
 
-    # Aktualizacja statusow kuponow i bankrolla
     pending_coupons = cur.execute("SELECT * FROM coupons WHERE status = 'PENDING'").fetchall()
     bankroll = get_bankroll()
 
@@ -731,7 +706,6 @@ async def settle_results_job(context: Optional[ContextTypes.DEFAULT_TYPE] = None
                 (datetime.now(timezone.utc).isoformat(), cp["id"]),
             )
         else:
-            # Wszystkie nie-VOID wygrane; jesli byly zwroty (VOID), przeliczamy kurs z pozostalych nog
             effective_odds = 1.0
             for l in legs:
                 if l["status"] == "WON":
@@ -844,27 +818,15 @@ def build_stats_text() -> str:
 
     sign = "+" if pnl_total >= 0 else ""
     return (
-        "BETON VIP - PODSUMOWANIE GLOBALNE
-
-"
-        f"Bankroll: {bankroll:.2f} zl (Start: {START_BANKROLL:.2f} zl)
-"
-        f"Zysk / Strata: {sign}{pnl_total:.2f} zl (ROI: {roi_pct:+.1f}%)
-
-"
-        "Statystyki wszystkich pickow:
-"
-        f"Trafione (WON): {won_picks}
-"
-        f"Nietrafione (LOST): {lost_picks}
-"
-        f"Zwroty (VOID): {void_picks}
-"
-        f"W grze (PENDING): {pending_picks}
-"
-        f"Skutecznosc: {hit_rate:.1f}%
-
-"
+        "BETON VIP - PODSUMOWANIE GLOBALNE\n\n"
+        f"Bankroll: {bankroll:.2f} zl (Start: {START_BANKROLL:.2f} zl)\n"
+        f"Zysk / Strata: {sign}{pnl_total:.2f} zl (ROI: {roi_pct:+.1f}%)\n\n"
+        "Statystyki wszystkich pickow:\n"
+        f"Trafione (WON): {won_picks}\n"
+        f"Nietrafione (LOST): {lost_picks}\n"
+        f"Zwroty (VOID): {void_picks}\n"
+        f"W grze (PENDING): {pending_picks}\n"
+        f"Skutecznosc: {hit_rate:.1f}%\n\n"
         f"Udzial AKO w stawkach: {ako_share:.1f}%"
     )
 
