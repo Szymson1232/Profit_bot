@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BETON VIP - Zautomatyzowany silnik selekcji i rozliczania kuponow pod Betclic (0% podatku).
-Wersja v3.7 (SHARP SNIPER TUNED):
+Wersja v3.8 (SHARP SNIPER TUNED):
 - Odblokowanie zbyt restrykcyjnych progow (marza, liczba bukmacherow na rynek, spread, EV, horyzont czasowy),
   ktore powodowaly puste wyniki przy odpalaniu /noc i /dzien.
 - Zachowanie czystej puli 4 dyscyplin (Tenis, Hokej, Koszykowka w tym NBA/NCAA bez NBL, Futbol Amerykanski),
@@ -248,10 +248,18 @@ def init_db() -> None:
     )
 
     effective_start_bankroll = max(0.0, START_BANKROLL + INITIAL_PNL_OFFSET)
-    cur.execute(
-        "INSERT OR IGNORE INTO state (key, value) VALUES ('bankroll', ?)",
-        (f"{effective_start_bankroll:.2f}",),
-    )
+    existing_br = cur.execute("SELECT value FROM state WHERE key = 'bankroll'").fetchone()
+    settled_cnt = cur.execute("SELECT COUNT(*) AS c FROM coupons WHERE status != 'PENDING'").fetchone()["c"]
+    if existing_br is None:
+        cur.execute(
+            "INSERT INTO state (key, value) VALUES ('bankroll', ?)",
+            (f"{effective_start_bankroll:.2f}",),
+        )
+    elif float(existing_br["value"]) == START_BANKROLL and settled_cnt == 0:
+        cur.execute(
+            "UPDATE state SET value = ? WHERE key = 'bankroll'",
+            (f"{effective_start_bankroll:.2f}",),
+        )
     conn.commit()
     conn.close()
 
@@ -340,7 +348,7 @@ async def collect_candidates(session_type: str) -> List[Dict[str, Any]]:
     now_utc = datetime.now(timezone.utc)
     now_warsaw = now_utc.astimezone(TZ_WARSAW)
 
-    horizon_hours = 28 if session_type == "NIGHT" else 24
+    horizon_hours = 36 if session_type == "NIGHT" else 36
     used_events = get_used_event_ids()
     candidates: List[Dict[str, Any]] = []
 
@@ -1190,6 +1198,68 @@ async def cmd_rozlicz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text(f"Blad rozliczania wynikow: {exc}")
 
 
+async def cmd_diag(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    try:
+        key_preview = f"{ODDS_API_KEY[:4]}...{ODDS_API_KEY[-4:]}" if len(ODDS_API_KEY) >= 8 else "BRAK"
+        sports_count = 0
+        sample_events = 0
+        api_status = "brak"
+        rem_req = "?"
+        used_req = "?"
+
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                "https://api.the-odds-api.com/v4/sports",
+                params={"apiKey": ODDS_API_KEY},
+                timeout=12.0,
+            )
+            api_status = str(resp.status_code)
+            rem_req = resp.headers.get("x-requests-remaining", "?")
+            used_req = resp.headers.get("x-requests-used", "?")
+            if resp.status_code == 200:
+                items = resp.json()
+                active = [it["key"] for it in items if it.get("active") and is_sport_allowed(it.get("key", ""))]
+                sports_count = len(active)
+                for sk in active[:4]:
+                    ev_resp = await client.get(
+                        f"https://api.the-odds-api.com/v4/sports/{sk}/odds",
+                        params={"apiKey": ODDS_API_KEY, "regions": "eu,uk,us", "markets": "h2h", "oddsFormat": "decimal"},
+                        timeout=12.0,
+                    )
+                    if ev_resp.status_code == 200 and isinstance(ev_resp.json(), list):
+                        sample_events += len(ev_resp.json())
+
+        text = (
+            f"DIAGNOSTYKA BETON VIP\n"
+            f"Klucz API: {key_preview} | Status /sports: {api_status}\n"
+            f"Requesty: uzyto {used_req} | pozostalo {rem_req}\n"
+            f"Aktywne sporty (4 dysc.): {sports_count}\n"
+            f"Mecze w pierwszych 4 ligach (h2h): {sample_events}"
+        )
+        await update.message.reply_text(text)
+    except Exception as exc:
+        await update.message.reply_text(f"Blad /diag: {exc}")
+
+
+async def cmd_reset_bank(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    try:
+        effective_start_bankroll = max(0.0, START_BANKROLL + INITIAL_PNL_OFFSET)
+        conn = get_db_connection()
+        conn.execute("UPDATE state SET value = ? WHERE key = 'bankroll'", (f"{effective_start_bankroll:.2f}",))
+        conn.commit()
+        conn.close()
+        await update.message.reply_text(
+            f"Zsynchronizowano bankroll do {effective_start_bankroll:.2f} zl (offset {INITIAL_PNL_OFFSET:+.2f} zl).\n\n"
+            + build_stats_text()
+        )
+    except Exception as exc:
+        await update.message.reply_text(f"Blad /reset_bank: {exc}")
+
+
 async def post_init(application: Application) -> None:
     scheduler = AsyncIOScheduler(timezone=TZ_WARSAW)
 
@@ -1225,7 +1295,7 @@ async def post_init(application: Application) -> None:
 
     scheduler.start()
     application.bot_data["scheduler"] = scheduler
-    logger.info("Beton VIP [SHARP SNIPER v3.7] uruchomiony!")
+    logger.info("Beton VIP [SHARP SNIPER v3.8] uruchomiony!")
 
 
 def main() -> None:
@@ -1245,6 +1315,8 @@ def main() -> None:
     app.add_handler(CommandHandler("noc", cmd_noc))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("rozlicz", cmd_rozlicz))
+    app.add_handler(CommandHandler("diag", cmd_diag))
+    app.add_handler(CommandHandler("reset_bank", cmd_reset_bank))
 
     app.run_polling(drop_pending_updates=False)
 
