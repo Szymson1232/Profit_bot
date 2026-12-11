@@ -1,9 +1,10 @@
 import os
 
 # Klucze API z Railway Variables (z fallbackiem do wartości z Twojego screena)
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAFCoA3N-65si-ucvDqUE6O7RPS4cbOb1uw")
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "
+9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8M")
 CHAT_ID = os.getenv("CHAT_ID", "-1004306783026")
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "0ce450e5d402edaa77c3f271e1799223")
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "947ad3cd33933ce09ef91f5031b0c80f")
 
 # Ustawienia Beton VIP
 BOT_NAME = "BETON VIP"
