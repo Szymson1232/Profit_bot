@@ -15,7 +15,7 @@ logger = logging.getLogger("profit_machine_v2")
 
 # Poprawny odczyt zmiennych ze zrzutu Railway (bez nadpisywania ich na sztywno)
 TELEGRAM_TOKEN: str = os.getenv(
-    "TELEGRAM_TOKEN", "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8"
+    "TELEGRAM_TOKEN", "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8M"
 ).strip()
 ODDS_API_KEY: str = os.getenv(
     "ODDS_API_KEY", "947ad3cd3933ce09ef91f5031b0c80f"
