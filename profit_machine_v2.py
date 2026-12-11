@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BETON VIP - Zautomatyzowany silnik selekcji i rozliczania kuponow pod Betclic (0% podatku).
-Wersja v3.5 (SHARP SNIPER TUNED):
+Wersja v3.7 (SHARP SNIPER TUNED):
 - Odblokowanie zbyt restrykcyjnych progow (marza, liczba bukmacherow na rynek, spread, EV, horyzont czasowy),
   ktore powodowaly puste wyniki przy odpalaniu /noc i /dzien.
 - Zachowanie czystej puli 4 dyscyplin (Tenis, Hokej, Koszykowka w tym NBA/NCAA bez NBL, Futbol Amerykanski),
@@ -39,32 +39,33 @@ ODDS_API_KEY = os.getenv("ODDS_API_KEY", "0ce450e5d402edaa77c3f271e1799223").str
 DB_PATH = os.getenv("DB_PATH", "beton_vip.db").strip()
 
 START_BANKROLL = float(os.getenv("START_BANKROLL", "500.0"))
+INITIAL_PNL_OFFSET = float(os.getenv("INITIAL_PNL_OFFSET", "-330.0"))
 GOAL_BANKROLL = float(os.getenv("GOAL_BANKROLL", "3000.0"))
 UNIT_VALUE = float(os.getenv("UNIT_VALUE", "20.0"))  # 1j = 20 zl -> 1j-5j = 20-100 zl
-MIN_COUPON_ODDS = float(os.getenv("MIN_COUPON_ODDS", "1.80"))
-MIN_LEG_ODDS = float(os.getenv("MIN_LEG_ODDS", "1.20"))
-MAX_LEG_ODDS = float(os.getenv("MAX_LEG_ODDS", "3.20"))
+MIN_COUPON_ODDS = float(os.getenv("MIN_COUPON_ODDS", "1.70"))
+MIN_LEG_ODDS = float(os.getenv("MIN_LEG_ODDS", "1.15"))
+MAX_LEG_ODDS = float(os.getenv("MAX_LEG_ODDS", "4.00"))
 MIN_AKO_STAKE_SHARE = float(os.getenv("MIN_AKO_STAKE_SHARE", "0.50"))
 
 # ==============================================================================
 # FILTRY QUALITY PICKOW (DOSTROJONE POD REALNE KURSY I MARZE NA THE ODDS API)
 # ==============================================================================
-MIN_BOOKMAKERS_PER_MARKET = int(os.getenv("MIN_BOOKMAKERS_PER_MARKET", "2"))
+MIN_BOOKMAKERS_PER_MARKET = int(os.getenv("MIN_BOOKMAKERS_PER_MARKET", "1"))
 
-MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.115"))
-MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.125"))
+MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.16"))
+MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.18"))
 
-MIN_H2H_TRUE_PROB = float(os.getenv("MIN_H2H_TRUE_PROB", "0.45"))
-MIN_MARKET_TRUE_PROB = float(os.getenv("MIN_MARKET_TRUE_PROB", "0.44"))
+MIN_H2H_TRUE_PROB = float(os.getenv("MIN_H2H_TRUE_PROB", "0.35"))
+MIN_MARKET_TRUE_PROB = float(os.getenv("MIN_MARKET_TRUE_PROB", "0.35"))
 
-MAX_MARKET_SPREAD = float(os.getenv("MAX_MARKET_SPREAD", "0.35"))
-MIN_EDGE_EV = float(os.getenv("MIN_EDGE_EV", "-0.04"))
+MAX_MARKET_SPREAD = float(os.getenv("MAX_MARKET_SPREAD", "0.60"))
+MIN_EDGE_EV = float(os.getenv("MIN_EDGE_EV", "-0.12"))
 
 # Maksymalne rozmiary handicapow (odcinamy tylko skrajne blowouty)
-MAX_ABS_SPREAD_BASKETBALL = float(os.getenv("MAX_ABS_SPREAD_BASKETBALL", "16.5"))
-MAX_ABS_SPREAD_ICEHOCKEY = float(os.getenv("MAX_ABS_SPREAD_ICEHOCKEY", "3.5"))
-MAX_ABS_SPREAD_FOOTBALL = float(os.getenv("MAX_ABS_SPREAD_FOOTBALL", "16.5"))
-MAX_ABS_SPREAD_TENNIS = float(os.getenv("MAX_ABS_SPREAD_TENNIS", "6.5"))
+MAX_ABS_SPREAD_BASKETBALL = float(os.getenv("MAX_ABS_SPREAD_BASKETBALL", "20.5"))
+MAX_ABS_SPREAD_ICEHOCKEY = float(os.getenv("MAX_ABS_SPREAD_ICEHOCKEY", "4.5"))
+MAX_ABS_SPREAD_FOOTBALL = float(os.getenv("MAX_ABS_SPREAD_FOOTBALL", "20.5"))
+MAX_ABS_SPREAD_TENNIS = float(os.getenv("MAX_ABS_SPREAD_TENNIS", "8.5"))
 
 SHARP_BOOKMAKERS = {
     "pinnacle",
@@ -110,8 +111,6 @@ FALLBACK_SPORTS = [
     "icehockey_liiga",
     "americanfootball_nfl",
     "americanfootball_ncaaf",
-    "tennis_atp_australian_open",
-    "tennis_wta_australian_open",
 ]
 
 
@@ -248,9 +247,10 @@ def init_db() -> None:
         """
     )
 
+    effective_start_bankroll = max(0.0, START_BANKROLL + INITIAL_PNL_OFFSET)
     cur.execute(
         "INSERT OR IGNORE INTO state (key, value) VALUES ('bankroll', ?)",
-        (f"{START_BANKROLL:.2f}",),
+        (f"{effective_start_bankroll:.2f}",),
     )
     conn.commit()
     conn.close()
@@ -1028,7 +1028,11 @@ def build_stats_text() -> str:
     cur = conn.cursor()
 
     bankroll = get_bankroll()
-    pnl_total = bankroll - START_BANKROLL
+    settled_pnl_row = cur.execute(
+        "SELECT COALESCE(SUM(pnl_pln), 0.0) AS p FROM coupons WHERE status != 'PENDING'"
+    ).fetchone()
+    settled_pnl = float(settled_pnl_row["p"]) if settled_pnl_row else 0.0
+    pnl_total = INITIAL_PNL_OFFSET + settled_pnl
 
     stakes_row = cur.execute("SELECT COALESCE(SUM(stake_pln), 0.0) AS s FROM coupons").fetchone()
     total_staked = float(stakes_row["s"]) if stakes_row else 0.0
@@ -1101,7 +1105,8 @@ async def run_session(
     if not coupons:
         msg = (
             f"BETON VIP ({session_type} - {session_date}): Brak spotkan spelniajacych "
-            f"kryteria jakosci i min. kursu {MIN_COUPON_ODDS:.2f} w tym oknie."
+            f"kryteria jakosci i min. kursu {MIN_COUPON_ODDS:.2f} w tym oknie "
+            f"(kandydatow po filtrach: {len(candidates)})."
         )
         if reply_chat_id:
             await bot.send_message(chat_id=reply_chat_id, text=msg)
@@ -1220,7 +1225,7 @@ async def post_init(application: Application) -> None:
 
     scheduler.start()
     application.bot_data["scheduler"] = scheduler
-    logger.info("Beton VIP [SHARP SNIPER v3.5] uruchomiony!")
+    logger.info("Beton VIP [SHARP SNIPER v3.7] uruchomiony!")
 
 
 def main() -> None:
