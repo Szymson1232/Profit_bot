@@ -137,19 +137,20 @@ def fetch_candidates(session: str) -> tuple[List[str], str]:
         )
         return [], msg
 
-    return picks, f"{header} Znaleziono {len(picks)} kandydatów:
-" + "\n".join(picks[:10])
+    lines = "\n".join(picks[:10])
+    return picks, f"{header} Znaleziono {len(picks)} kandydatów:\n{lines}"
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
-    await update.message.reply_text(
-        "Profit bot aktywny.\n"
-        "Komendy:\n"
-        "/dzien — analiza sesji dziennej\n"
-        "/noc — analiza sesji nocnej"
-    )
+    text = "\n".join([
+        "Profit bot aktywny.",
+        "Komendy:",
+        "/dzien — analiza sesji dziennej",
+        "/noc — analiza sesji nocnej",
+    ])
+    await update.message.reply_text(text)
 
 
 async def run_session_command(
