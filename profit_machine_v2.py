@@ -33,9 +33,10 @@ logger = logging.getLogger("BetonVIP")
 
 TZ_WARSAW = ZoneInfo("Europe/Warsaw")
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "9258087483:AAFCoA3N-65si-ucvDqUE6O7RPS4cbOb1uw").strip()
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "
+9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8M").strip()
 CHAT_ID = os.getenv("CHAT_ID", "-1004306783026").strip()
-ODDS_API_KEY = os.getenv("ODDS_API_KEY", "0ce450e5d402edaa77c3f271e1799223").strip()
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "947ad3cd33933ce09ef91f5031b0c80f").strip()
 DB_PATH = os.getenv("DB_PATH", "beton_vip.db").strip()
 
 START_BANKROLL = float(os.getenv("START_BANKROLL", "500.0"))
