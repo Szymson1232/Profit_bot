@@ -13,7 +13,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("profit_machine_v2")
 
-# Zmienne środowiskowe (priorytet ma Railway -> Variables)
+# Poprawny odczyt zmiennych ze zrzutu Railway (bez nadpisywania ich na sztywno)
 TELEGRAM_TOKEN: str = os.getenv(
     "TELEGRAM_TOKEN", "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8"
 ).strip()
@@ -183,15 +183,14 @@ async def noc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def main() -> None:
-    if not TELEGRAM_TOKEN:
-        raise RuntimeError("Brak TELEGRAM_TOKEN!")
+    masked = f"{TELEGRAM_TOKEN[:12]}...{TELEGRAM_TOKEN[-5:]}" if len(TELEGRAM_TOKEN) > 17 else "INVALID"
+    logger.info("Start bota Profit, token: %s, channel: %s", masked, CHANNEL_ID)
 
     app = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("dzien", dzien_cmd))
     app.add_handler(CommandHandler("noc", noc_cmd))
 
-    logger.info("Uruchamianie bota Profit (polling)...")
     app.run_polling(drop_pending_updates=True)
 
 
