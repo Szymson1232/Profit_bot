@@ -13,7 +13,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("profit_machine_v2")
 
-# Dane z Twojej konfiguracji (można je też nadpisać zmiennymi środowiskowymi na Railway)
+# Zmienne środowiskowe (priorytet ma Railway -> Variables)
 TELEGRAM_TOKEN: str = os.getenv(
     "TELEGRAM_TOKEN", "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8"
 ).strip()
@@ -25,7 +25,7 @@ CHANNEL_ID: str = os.getenv(
 ).strip()
 MIN_ODDS: float = float(os.getenv("MIN_ODDS", "1.70"))
 
-# Domyślne sporty (bez piłki nożnej): koszykówka, hokej, futbol amerykański, tenis
+# Sporty: koszykówka, hokej, futbol amerykański, tenis (bez piłki nożnej)
 SPORT_KEYS: List[str] = [
     "basketball_nba",
     "basketball_euroleague",
@@ -137,7 +137,8 @@ def fetch_candidates(session: str) -> tuple[List[str], str]:
         )
         return [], msg
 
-    return picks, f"{header} Znaleziono {len(picks)} kandydatów:\n" + "\n".join(picks[:10])
+    return picks, f"{header} Znaleziono {len(picks)} kandydatów:
+" + "\n".join(picks[:10])
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
