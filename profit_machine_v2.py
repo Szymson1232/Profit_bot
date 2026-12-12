@@ -18,7 +18,7 @@ TELEGRAM_TOKEN: str = os.getenv(
     "TELEGRAM_TOKEN", "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8M"
 ).strip()
 ODDS_API_KEY: str = os.getenv(
-    "ODDS_API_KEY", "e1f87335685719934313a1e54cbe80e5"
+    "ODDS_API_KEY", "947ad3cd3933ce09ef91f5031b0c80f"
 ).strip()
 CHANNEL_ID: str = os.getenv(
     "CHANNEL_ID", "-1004306783026"
@@ -118,16 +118,12 @@ def get_warsaw_session_window(session: str) -> Tuple[datetime, datetime, str]:
     now_waw = datetime.now(WARSAW_TZ)
     day_start_waw = now_waw.replace(hour=0, minute=0, second=0, microsecond=0)
     if session == "day":
-        start_waw = now_waw
-        end_waw = day_start_waw + timedelta(days=1, hours=6)
+        start_waw = now_waw - timedelta(hours=1)
+        end_waw = day_start_waw + timedelta(days=1, hours=8)
         label = "SESJA DZIENNA (ODRODZENIE)"
     else:
-        if now_waw.hour < 12:
-            start_waw = max(now_waw, (day_start_waw - timedelta(days=1)) + timedelta(hours=21))
-            end_waw = day_start_waw + timedelta(days=1, hours=8)
-        else:
-            start_waw = max(now_waw, day_start_waw + timedelta(hours=21))
-            end_waw = day_start_waw + timedelta(days=2, hours=8)
+        start_waw = now_waw - timedelta(hours=2)
+        end_waw = day_start_waw + timedelta(days=2, hours=10)
         label = "SESJA NOCNA (ODRODZENIE)"
     return start_waw.astimezone(timezone.utc), end_waw.astimezone(timezone.utc), label
 
@@ -233,7 +229,7 @@ def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
             "oddsFormat": "decimal",
         }
         try:
-            resp = requests.get(url, params=params, timeout=15)
+            resp = requests.get(url, params=params, timeout=6)
             if resp.status_code != 200:
                 logger.warning("The Odds API %s -> HTTP %s: %s", sport_key, resp.status_code, resp.text[:180])
                 continue
@@ -305,6 +301,7 @@ def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
         except requests.RequestException as exc:
             logger.error("Blad sieci przy pobieraniu %s: %s", sport_key, exc)
     legs.sort(key=lambda x: (x["quality"], x["confidence"]), reverse=True)
+    logger.info("fetch_raw_legs(session=%s) -> zebrano %d nog", session, len(legs))
     return legs
 
 
