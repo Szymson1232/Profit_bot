@@ -28,15 +28,15 @@ BANKROLL_PLN: float = float(os.getenv("BANKROLL_PLN", "250.0"))
 UNIT_VALUE_PLN: float = float(os.getenv("UNIT_VALUE_PLN", "15.0"))
 MIN_UNIT_STAKE: int = 1
 MAX_UNIT_STAKE: int = 5
-MIN_COUPON_ODDS: float = float(os.getenv("MIN_COUPON_ODDS", "2.00"))
-PEWNIAK_LEG_MIN_ODDS: float = float(os.getenv("PEWNIAK_LEG_MIN_ODDS", "1.12"))
-PEWNIAK_LEG_MAX_ODDS: float = float(os.getenv("PEWNIAK_LEG_MAX_ODDS", "1.68"))
-MAX_AKO_LEGS: int = int(os.getenv("MAX_AKO_LEGS", "4"))
+MIN_COUPON_ODDS: float = float(os.getenv("MIN_COUPON_ODDS", "1.75"))
+PEWNIAK_LEG_MIN_ODDS: float = float(os.getenv("PEWNIAK_LEG_MIN_ODDS", "1.10"))
+PEWNIAK_LEG_MAX_ODDS: float = float(os.getenv("PEWNIAK_LEG_MAX_ODDS", "1.85"))
+MAX_AKO_LEGS: int = int(os.getenv("MAX_AKO_LEGS", "5"))
 MIN_AKO_LEGS: int = int(os.getenv("MIN_AKO_LEGS", "2"))
 MIN_COUPONS_PER_SESSION: int = int(os.getenv("MIN_COUPONS_PER_SESSION", "1"))
 MAX_COUPONS_PER_SESSION: int = int(os.getenv("MAX_COUPONS_PER_SESSION", "999"))
 RUN_ON_STARTUP: bool = os.getenv("RUN_ON_STARTUP", "true").strip().lower() in ("1", "true", "yes", "on")
-STARTUP_SESSION: str = os.getenv("STARTUP_SESSION", "day").strip().lower()
+STARTUP_SESSION: str = os.getenv("STARTUP_SESSION", "night").strip().lower()
 
 WARSAW_TZ = ZoneInfo("Europe/Warsaw")
 DAY_SCHEDULE_HOUR: int = int(os.getenv("DAY_SCHEDULE_HOUR", "7"))
@@ -119,9 +119,7 @@ def get_warsaw_session_window(session: str) -> Tuple[datetime, datetime, str]:
     day_start_waw = now_waw.replace(hour=0, minute=0, second=0, microsecond=0)
     if session == "day":
         start_waw = now_waw
-        end_waw = day_start_waw.replace(hour=23, minute=59, second=59)
-        if end_waw <= start_waw:
-            end_waw = start_waw + timedelta(hours=14)
+        end_waw = day_start_waw + timedelta(days=1, hours=6)
         label = "SESJA DZIENNA (ODRODZENIE)"
     else:
         if now_waw.hour < 12:
@@ -169,7 +167,7 @@ def compute_pewniak_score(
     score = 66.0 + min(bookmakers_count * 1.5, 12.0)
     if price <= 1.32:
         score += 12.0
-    elif price <= 1.45:
+    elif price <= 1.48:
         score += 8.0
     else:
         score += 4.0
@@ -185,7 +183,7 @@ def compute_pewniak_score(
             pass
     score = max(45.0, min(97.0, score))
     implied_prob = 1.0 / max(price, 1.01)
-    confidence = max(0.62, min(0.88, implied_prob + 0.05 + (score - 70.0) * 0.002))
+    confidence = max(0.60, min(0.88, implied_prob + 0.05 + (score - 70.0) * 0.002))
     risk_tier = "PEWNIAK" if score >= 76.0 else "SOLIDNY"
     return round(score, 2), round(confidence, 4), risk_tier
 
@@ -220,7 +218,7 @@ def apply_full_bankroll_stakes(coupons: List[Dict[str, Any]], bankroll: float) -
 def is_qualifying_betclic_ako(legs: List[Dict[str, Any]]) -> bool:
     if len(legs) < 2:
         return False
-    return all(float(leg.get("odds", 0.0)) >= 1.20 for leg in legs)
+    return all(float(leg.get("odds", 0.0)) >= 1.15 for leg in legs)
 
 
 def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
@@ -230,7 +228,7 @@ def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
         url = f"https://api.the-odds-api.com/v4/sports/{sport_key}/odds/"
         params = {
             "apiKey": ODDS_API_KEY,
-            "regions": "eu,us",
+            "regions": "eu,us,uk",
             "markets": MARKETS_PARAM,
             "oddsFormat": "decimal",
         }
@@ -336,7 +334,7 @@ def build_vip_coupons(session: str) -> Tuple[List[Dict[str, Any]], str]:
     header_lines = [
         f"PROFIT VIP | ETAP: ODRODZENIE | {session_label}",
         f"Data: {date_str} | Pelna pula: {BANKROLL_PLN:.2f} zl | Min. kurs: {MIN_COUPON_ODDS:.2f}",
-        "Selekcja: PEWNIAKI (1.12-1.68) w AKO (2-4 zdarzenia) + SINGLE | Bez limitu kuponow",
+        "Selekcja: PEWNIAKI (1.10-1.85) w AKO (2-5 zdarzen) + SINGLE | Bez limitu kuponow",
         "-" * 42,
     ]
     if not ODDS_API_KEY:
@@ -480,7 +478,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = "\n".join([
         "PROFIT VIP â ETAP: ODRODZENIE aktywny.",
         f"Pelna pula: {BANKROLL_PLN:.2f} zl | Min. kurs: {MIN_COUPON_ODDS:.2f}",
-        "Pewniaki (1.12-1.68) w AKO (2-4 zdarzenia) + SINGLE | Bez azjatyckich linii | Bez limitu kuponow.",
+        "Pewniaki (1.10-1.85) w AKO (2-5 zdarzen) + SINGLE | Bez azjatyckich linii | Bez limitu kuponow.",
         "Komendy: /dzien, /noc, /stats",
     ])
     await update.message.reply_text(msg)
@@ -569,3 +567,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    main()
