@@ -27,15 +27,16 @@ CHANNEL_ID: str = os.getenv(
 BANKROLL_PLN: float = float(os.getenv("BANKROLL_PLN", "250.0"))
 UNIT_VALUE_PLN: float = float(os.getenv("UNIT_VALUE_PLN", "15.0"))
 MIN_UNIT_STAKE: int = 1
-MAX_UNIT_STAKE: int = 4
+MAX_UNIT_STAKE: int = 5
 MIN_COUPON_ODDS: float = float(os.getenv("MIN_COUPON_ODDS", "2.00"))
-PEWNIAK_LEG_MIN_ODDS: float = float(os.getenv("PEWNIAK_LEG_MIN_ODDS", "1.18"))
-PEWNIAK_LEG_MAX_ODDS: float = float(os.getenv("PEWNIAK_LEG_MAX_ODDS", "1.52"))
+PEWNIAK_LEG_MIN_ODDS: float = float(os.getenv("PEWNIAK_LEG_MIN_ODDS", "1.12"))
+PEWNIAK_LEG_MAX_ODDS: float = float(os.getenv("PEWNIAK_LEG_MAX_ODDS", "1.68"))
 MAX_AKO_LEGS: int = int(os.getenv("MAX_AKO_LEGS", "4"))
 MIN_AKO_LEGS: int = int(os.getenv("MIN_AKO_LEGS", "2"))
-MIN_COUPONS_PER_SESSION: int = 3
-MAX_COUPONS_PER_SESSION: int = 6
-RUN_DAY_ON_STARTUP: bool = os.getenv("RUN_DAY_ON_STARTUP", "true").strip().lower() in ("1", "true", "yes", "on")
+MIN_COUPONS_PER_SESSION: int = int(os.getenv("MIN_COUPONS_PER_SESSION", "1"))
+MAX_COUPONS_PER_SESSION: int = int(os.getenv("MAX_COUPONS_PER_SESSION", "999"))
+RUN_ON_STARTUP: bool = os.getenv("RUN_ON_STARTUP", "true").strip().lower() in ("1", "true", "yes", "on")
+STARTUP_SESSION: str = os.getenv("STARTUP_SESSION", "day").strip().lower()
 
 WARSAW_TZ = ZoneInfo("Europe/Warsaw")
 DAY_SCHEDULE_HOUR: int = int(os.getenv("DAY_SCHEDULE_HOUR", "7"))
@@ -46,19 +47,35 @@ NIGHT_SCHEDULE_MINUTE: int = int(os.getenv("NIGHT_SCHEDULE_MINUTE", "0"))
 SPORT_KEYS: List[str] = [
     "basketball_nba",
     "basketball_euroleague",
+    "basketball_nbl",
     "icehockey_nhl",
     "americanfootball_nfl",
     "tennis_atp",
     "tennis_wta",
+    "soccer_epl",
+    "soccer_spain_la_liga",
+    "soccer_italy_serie_a",
+    "soccer_germany_bundesliga",
+    "soccer_france_ligue_one",
+    "soccer_poland_ekstraklasa",
+    "soccer_uefa_champs_league",
 ]
 
 SPORT_LABELS: Dict[str, str] = {
-    "basketball_nba": "KoszykÃ³wka (NBA)",
-    "basketball_euroleague": "KoszykÃ³wka (Euroliga)",
+    "basketball_nba": "Koszykowka (NBA)",
+    "basketball_euroleague": "Koszykowka (Euroliga)",
+    "basketball_nbl": "Koszykowka (NBL)",
     "icehockey_nhl": "Hokej (NHL)",
-    "americanfootball_nfl": "Futbol AmerykaÅski (NFL)",
+    "americanfootball_nfl": "Futbol Amerykanski (NFL)",
     "tennis_atp": "Tenis (ATP)",
     "tennis_wta": "Tenis (WTA)",
+    "soccer_epl": "Pilka nozna (Premier League)",
+    "soccer_spain_la_liga": "Pilka nozna (La Liga)",
+    "soccer_italy_serie_a": "Pilka nozna (Serie A)",
+    "soccer_germany_bundesliga": "Pilka nozna (Bundesliga)",
+    "soccer_france_ligue_one": "Pilka nozna (Ligue 1)",
+    "soccer_poland_ekstraklasa": "Pilka nozna (Ekstraklasa)",
+    "soccer_uefa_champs_league": "Pilka nozna (Liga Mistrzow)",
 }
 
 BANNED_TERMS: Tuple[str, ...] = (
@@ -87,11 +104,6 @@ def is_draw_label(name: str) -> bool:
 
 
 def is_standard_line(point: Any) -> bool:
-    """
-    Oferta bez azjatyckich handicapÃ³w i azjatyckich sum:
-    dopuszczamy tylko linie poÅÃ³wkowe (.5) lub peÅne liczby caÅkowite
-    (wykluczamy Äwiartkowe koÅcÃ³wki typu .25 / .75).
-    """
     if point is None:
         return True
     try:
@@ -106,18 +118,16 @@ def get_warsaw_session_window(session: str) -> Tuple[datetime, datetime, str]:
     now_waw = datetime.now(WARSAW_TZ)
     day_start_waw = now_waw.replace(hour=0, minute=0, second=0, microsecond=0)
     if session == "day":
-        start_waw = day_start_waw + timedelta(hours=7)
-        end_waw = day_start_waw + timedelta(hours=23, minutes=59)
-        if now_waw > start_waw:
-            start_waw = now_waw
+        start_waw = now_waw if now_waw > day_start_waw else day_start_waw + timedelta(hours=7)
+        end_waw = day_start_waw + timedelta(days=2, hours=6)
         label = "SESJA DZIENNA (ODRODZENIE)"
     else:
         if now_waw.hour < 12:
             start_waw = max(now_waw, (day_start_waw - timedelta(days=1)) + timedelta(hours=21))
-            end_waw = day_start_waw + timedelta(hours=7)
+            end_waw = day_start_waw + timedelta(days=1, hours=8)
         else:
             start_waw = max(now_waw, day_start_waw + timedelta(hours=21))
-            end_waw = day_start_waw + timedelta(days=1, hours=7)
+            end_waw = day_start_waw + timedelta(days=2, hours=8)
         label = "SESJA NOCNA (ODRODZENIE)"
     return start_waw.astimezone(timezone.utc), end_waw.astimezone(timezone.utc), label
 
@@ -157,7 +167,7 @@ def compute_pewniak_score(
     score = 66.0 + min(bookmakers_count * 1.5, 12.0)
     if price <= 1.32:
         score += 12.0
-    elif price <= 1.40:
+    elif price <= 1.45:
         score += 8.0
     else:
         score += 4.0
@@ -173,13 +183,12 @@ def compute_pewniak_score(
             pass
     score = max(45.0, min(97.0, score))
     implied_prob = 1.0 / max(price, 1.01)
-    confidence = max(0.62, min(0.86, implied_prob + 0.05 + (score - 70.0) * 0.002))
+    confidence = max(0.62, min(0.88, implied_prob + 0.05 + (score - 70.0) * 0.002))
     risk_tier = "PEWNIAK" if score >= 76.0 else "SOLIDNY"
     return round(score, 2), round(confidence, 4), risk_tier
 
 
 def determine_stake_units(avg_confidence: float, avg_quality: float, legs_count: int) -> int:
-    """Wagi jednostkowe (1j-5j) do proporcjonalnego podziaÅu peÅnej kwoty bankrollu."""
     weight = 1
     if avg_quality >= 84.0 and avg_confidence >= 0.78 and legs_count <= 3:
         weight = 4
@@ -191,7 +200,6 @@ def determine_stake_units(avg_confidence: float, avg_quality: float, legs_count:
 
 
 def apply_full_bankroll_stakes(coupons: List[Dict[str, Any]], bankroll: float) -> None:
-    """Rozdysponowuje caÅÄ kwotÄ bankrollu na kupony sesji proporcjonalnie do ich wag."""
     if not coupons or bankroll <= 0:
         return
     weights = [max(1, int(c.get("weight", c.get("units", 1)))) for c in coupons]
@@ -211,38 +219,6 @@ def is_qualifying_betclic_ako(legs: List[Dict[str, Any]]) -> bool:
     if len(legs) < 2:
         return False
     return all(float(leg.get("odds", 0.0)) >= 1.20 for leg in legs)
-
-
-def rebalance_betclic_balance(coupons: List[Dict[str, Any]]) -> None:
-    """
-    Pilnuje balansu stawek miÄdzy kwalifikujÄcym AKO a SINGLE (>= 52% w AKO),
-    aby utrzymaÄ warunki promocji Betclic Bez Podatku przy bezpiecznym bankrollu.
-    """
-    if not coupons:
-        return
-    for _ in range(8):
-        ako_stake = sum(c["stake_pln"] for c in coupons if c.get("betclic_qualifying_ako"))
-        single_stake = sum(c["stake_pln"] for c in coupons if c["type"] == "SINGLE")
-        total = ako_stake + single_stake
-        if total <= 0 or single_stake <= 0:
-            break
-        if (ako_stake / total) >= 0.52:
-            break
-        ako_list = [c for c in coupons if c.get("betclic_qualifying_ako") and c["units"] < MAX_UNIT_STAKE]
-        if ako_list:
-            best_ako = max(ako_list, key=lambda x: (x["quality"], x["confidence"]))
-            best_ako["units"] += 1
-            best_ako["stake_pln"] = round(best_ako["units"] * UNIT_VALUE_PLN, 2)
-            best_ako["ewk_pln"] = round(best_ako["stake_pln"] * best_ako["odds"], 2)
-            continue
-        single_list = [c for c in coupons if c["type"] == "SINGLE" and c["units"] > MIN_UNIT_STAKE]
-        if single_list:
-            weak_single = min(single_list, key=lambda x: (x["quality"], x["confidence"]))
-            weak_single["units"] -= 1
-            weak_single["stake_pln"] = round(weak_single["units"] * UNIT_VALUE_PLN, 2)
-            weak_single["ewk_pln"] = round(weak_single["stake_pln"] * weak_single["odds"], 2)
-            continue
-        break
 
 
 def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
@@ -276,7 +252,9 @@ def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
                     continue
                 event_id = str(ev.get("id", f"{sport_key}_{commence_raw}"))
                 home = str(ev.get("home_team", "Gospodarz")).strip()
-                away = str(ev.get("away_team", "GoÅÄ")).strip()
+                away = str(ev.get("away_team", "Gosc")).strip()
+                sport_title = str(ev.get("sport_title", "")).strip()
+                sport_label = SPORT_LABELS.get(sport_key, sport_title or sport_key)
                 commence_waw = commence_dt.astimezone(WARSAW_TZ).strftime("%H:%M")
                 bookmakers = ev.get("bookmakers", [])
                 bk_count = len(bookmakers)
@@ -308,7 +286,7 @@ def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
                                 best_for_selection[key_uniq] = {
                                     "event_id": event_id,
                                     "sport_key": sport_key,
-                                    "sport": SPORT_LABELS.get(sport_key, sport_key),
+                                    "sport": sport_label,
                                     "match": f"{home} vs {away}",
                                     "time_waw": commence_waw,
                                     "market": m_key,
@@ -322,10 +300,10 @@ def fetch_raw_legs(session: str) -> List[Dict[str, Any]]:
                     best_for_selection.values(),
                     key=lambda x: (x["quality"], x["confidence"]),
                     reverse=True,
-                )[:1]
+                )[:2]
                 legs.extend(event_legs)
         except requests.RequestException as exc:
-            logger.error("BÅÄd sieci przy pobieraniu %s: %s", sport_key, exc)
+            logger.error("Blad sieci przy pobieraniu %s: %s", sport_key, exc)
     legs.sort(key=lambda x: (x["quality"], x["confidence"]), reverse=True)
     return legs
 
@@ -355,8 +333,8 @@ def build_vip_coupons(session: str) -> Tuple[List[Dict[str, Any]], str]:
     _, _, session_label = get_warsaw_session_window(session)
     header_lines = [
         f"PROFIT VIP | ETAP: ODRODZENIE | {session_label}",
-        f"Data: {date_str} | PeÅna pula: {BANKROLL_PLN:.2f} zÅ | Min. kurs: {MIN_COUPON_ODDS:.2f}",
-        "Selekcja: PEWNIAKI (1.18-1.52) w AKO (2-4 zdarzenia) + SINGLE | Bez azjatyckich linii",
+        f"Data: {date_str} | Pelna pula: {BANKROLL_PLN:.2f} zl | Min. kurs: {MIN_COUPON_ODDS:.2f}",
+        "Selekcja: PEWNIAKI (1.12-1.68) w AKO (2-4 zdarzenia) + SINGLE | Bez limitu kuponow",
         "-" * 42,
     ]
     if not ODDS_API_KEY:
@@ -364,14 +342,13 @@ def build_vip_coupons(session: str) -> Tuple[List[Dict[str, Any]], str]:
     legs = fetch_raw_legs(session)
     if not legs:
         return [], "\n".join(
-            header_lines + ["Brak pewniakÃ³w speÅniajÄcych kryteria w tym przedziale czasowym."]
+            header_lines + ["Brak pewniakow spelniajacych kryteria w tym przedziale czasowym."]
         )
     used_event_ids: set[str] = set()
     coupons: List[Dict[str, Any]] = []
     while len(coupons) < MAX_COUPONS_PER_SESSION:
         ako_legs = _build_ako_from_pool(legs, used_event_ids, max_legs=MAX_AKO_LEGS)
         if ako_legs:
-            comb_odds = round(1.0, 2)
             mult = 1.0
             for lg in ako_legs:
                 mult *= lg["odds"]
@@ -422,9 +399,9 @@ def build_vip_coupons(session: str) -> Tuple[List[Dict[str, Any]], str]:
             })
         elif not ako_legs:
             break
-    if len(coupons) < MIN_COUPONS_PER_SESSION:
+    if not coupons:
         return [], "\n".join(
-            header_lines + [f"Znaleziono tylko {len(coupons)} peÅnowartoÅciowych kuponÃ³w (wymagane min. {MIN_COUPONS_PER_SESSION})."]
+            header_lines + ["Nie udalo sie zlozyc zadnego kuponu spelniajacego kryteria."]
         )
     apply_full_bankroll_stakes(coupons, BANKROLL_PLN)
     total_units = sum(c["units"] for c in coupons)
@@ -439,19 +416,19 @@ def build_vip_coupons(session: str) -> Tuple[List[Dict[str, Any]], str]:
         conf_pct = int(round(c["confidence"] * 100))
         tax_tag = "AKO 0% TAX" if c.get("betclic_qualifying_ako") else "SOLO/BALANS"
         blocks.append(
-            f"KUPON #{idx} [{c['type']}] | Stawka: {c['units']}j ({c['stake_pln']:.2f} zÅ) | {c['risk']} (~{conf_pct}%) | {tax_tag}"
+            f"KUPON #{idx} [{c['type']}] | Stawka: {c['stake_pln']:.2f} zl | {c['risk']} (~{conf_pct}%) | {tax_tag}"
         )
         for leg in c["legs"]:
             blocks.append(f"  * [{leg['time_waw']}] {leg['sport']}: {leg['match']}")
             blocks.append(f"    -> {leg['pick']} @ {leg['odds']:.2f}")
-        blocks.append(f"  Kurs ÅÄczny: {c['odds']:.2f} | EWK: {c['ewk_pln']:.2f} zÅ")
+        blocks.append(f"  Kurs laczny: {c['odds']:.2f} | EWK: {c['ewk_pln']:.2f} zl")
         blocks.append("")
     blocks.append("-" * 42)
     blocks.append(
-        f"PODSUMOWANIE SESJI: {len(coupons)} kupony | ÅÄczna stawka: {total_stake:.2f} zÅ (100% puli) | Suma EWK: {total_ewk:.2f} zÅ"
+        f"PODSUMOWANIE SESJI: {len(coupons)} kuponow | Laczna stawka: {total_stake:.2f} zl (100% puli) | Suma EWK: {total_ewk:.2f} zl"
     )
     blocks.append(
-        f"BALANS BETCLIC: AKO {ako_stake:.2f} zÅ vs SINGLE {single_stake:.2f} zÅ -> UdziaÅ AKO: {ako_share_pct:.1f}% ({tax_status})"
+        f"BALANS BETCLIC: AKO {ako_stake:.2f} zl vs SINGLE {single_stake:.2f} zl -> Udzial AKO: {ako_share_pct:.1f}% ({tax_status})"
     )
     report = "\n".join(blocks).strip()
     LIFETIME_LEDGER["ako_qual_stake_pln"] = round(LIFETIME_LEDGER["ako_qual_stake_pln"] + ako_stake, 2)
@@ -476,10 +453,10 @@ async def execute_session(
     session: str,
     reply_target: Optional[Update] = None,
 ) -> None:
-    session_pl = "dziennÄ" if session == "day" else "nocnÄ"
+    session_pl = "dzienna" if session == "day" else "nocna"
     if reply_target and reply_target.message:
         await reply_target.message.reply_text(
-            f"ODRODZENIE (ALL-IN SESJA): rozdysponowujÄ caÅÄ kwotÄ {BANKROLL_PLN:.2f} zÅ na kupony (kurs >= {MIN_COUPON_ODDS:.2f}) pod sesjÄ {session_pl}..."
+            f"ODRODZENIE (ALL-IN SESJA): rozdysponowuje cala kwote {BANKROLL_PLN:.2f} zl na kupony (kurs >= {MIN_COUPON_ODDS:.2f}) pod sesje {session_pl}..."
         )
     coupons, report = build_vip_coupons(session)
     if reply_target and reply_target.message:
@@ -488,10 +465,10 @@ async def execute_session(
         try:
             await bot.send_message(chat_id=CHANNEL_ID, text=report)
         except Exception as exc:
-            logger.error("BÅÄd wysyÅki na kanaÅ %s: %s", CHANNEL_ID, exc)
+            logger.error("Blad wysylki na kanal %s: %s", CHANNEL_ID, exc)
             if reply_target and reply_target.message:
                 await reply_target.message.reply_text(
-                    f"Uwaga: nie udaÅo siÄ wysÅaÄ na kanaÅ ({CHANNEL_ID}): {exc}"
+                    f"Uwaga: nie udalo sie wyslac na kanal ({CHANNEL_ID}): {exc}"
                 )
 
 
@@ -500,8 +477,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     msg = "\n".join([
         "PROFIT VIP â ETAP: ODRODZENIE aktywny.",
-        f"Bankroll: {BANKROLL_PLN:.0f} zÅ | 1j = {UNIT_VALUE_PLN:.0f} zÅ (1j-4j) | Min. kurs: {MIN_COUPON_ODDS:.2f}",
-        "Pewniaki (1.18-1.52) w AKO (2-4 zdarzenia) + SINGLE | Bez azjatyckich linii.",
+        f"Pelna pula: {BANKROLL_PLN:.2f} zl | Min. kurs: {MIN_COUPON_ODDS:.2f}",
+        "Pewniaki (1.12-1.68) w AKO (2-4 zdarzenia) + SINGLE | Bez azjatyckich linii | Bez limitu kuponow.",
         "Komendy: /dzien, /noc, /stats",
     ])
     await update.message.reply_text(msg)
@@ -524,8 +501,8 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     tot_share = round((tot_ako / tot_all) * 100.0, 1) if tot_all > 0 else 0.0
     if not SESSION_HISTORY:
         msg = "\n".join([
-            "Brak wygenerowanych sesji w bieÅ¼Äcym cyklu.",
-            f"Bankroll: {BANKROLL_PLN:.0f} zÅ | 1j = {UNIT_VALUE_PLN:.0f} zÅ | Min. kurs kuponu: {MIN_COUPON_ODDS:.2f}",
+            "Brak wygenerowanych sesji w biezacym cyklu.",
+            f"Pelna pula: {BANKROLL_PLN:.2f} zl | Min. kurs kuponu: {MIN_COUPON_ODDS:.2f}",
         ])
         await update.message.reply_text(msg)
         return
@@ -533,32 +510,33 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lines = [
         "PROFIT VIP â ODRODZENIE | STATYSTYKI SESJI",
         f"Ostatnia sesja: {last['timestamp_waw']} ({last['session']})",
-        f"Liczba kuponÃ³w: {last['coupons_count']} | Stawka: {last['total_units']}j ({last['total_stake_pln']:.2f} zÅ) | EWK: {last['total_ewk_pln']:.2f} zÅ",
-        f"Balans Betclic: AKO {last['ako_stake_pln']:.2f} zÅ vs SINGLE {last['single_stake_pln']:.2f} zÅ ({last['ako_share_pct']:.1f}% AKO)",
-        f"ÅÄczny bilans w logu: AKO {tot_ako:.2f} zÅ / SINGLE {tot_single:.2f} zÅ ({tot_share:.1f}% AKO)",
+        f"Liczba kuponow: {last['coupons_count']} | Laczna stawka: {last['total_stake_pln']:.2f} zl | EWK: {last['total_ewk_pln']:.2f} zl",
+        f"Balans Betclic: AKO {last['ako_stake_pln']:.2f} zl vs SINGLE {last['single_stake_pln']:.2f} zl ({last['ako_share_pct']:.1f}% AKO)",
+        f"Laczny bilans w logu: AKO {tot_ako:.2f} zl / SINGLE {tot_single:.2f} zl ({tot_share:.1f}% AKO)",
     ]
     await update.message.reply_text("\n".join(lines))
 
 
 async def scheduled_day_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    logger.info("Uruchamiam automatycznÄ sesjÄ dziennÄ (ODRODZENIE)...")
+    logger.info("Uruchamiam automatyczna sesje dzienna (ODRODZENIE)...")
     await execute_session(context.bot, "day", reply_target=None)
 
 
 async def scheduled_night_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    logger.info("Uruchamiam automatycznÄ sesjÄ nocnÄ (ODRODZENIE)...")
+    logger.info("Uruchamiam automatyczna sesje nocna (ODRODZENIE)...")
     await execute_session(context.bot, "night", reply_target=None)
 
 
-async def startup_day_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    logger.info("Uruchamiam startowÄ sesjÄ dziennÄ po wgraniu (ODRODZENIE)...")
-    await execute_session(context.bot, "day", reply_target=None)
+async def startup_session_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    sess = "night" if STARTUP_SESSION == "night" else "day"
+    logger.info("Uruchamiam startowa sesje (%s) po wgraniu (ODRODZENIE)...", sess)
+    await execute_session(context.bot, sess, reply_target=None)
 
 
 async def post_init(application: Any) -> None:
     jq = application.job_queue
     if jq is None:
-        logger.warning("JobQueue nie jest dostÄpne â zainstaluj python-telegram-bot[job-queue].")
+        logger.warning("JobQueue nie jest dostepne â zainstaluj python-telegram-bot[job-queue].")
         return
     day_time_waw = datetime.now(WARSAW_TZ).replace(
         hour=DAY_SCHEDULE_HOUR, minute=DAY_SCHEDULE_MINUTE, second=0, microsecond=0
@@ -568,8 +546,8 @@ async def post_init(application: Any) -> None:
     )
     jq.run_daily(scheduled_day_job, time=day_time_waw.timetz(), name="vip_session_day_0700_waw")
     jq.run_daily(scheduled_night_job, time=night_time_waw.timetz(), name="vip_session_night_2200_waw")
-    if RUN_DAY_ON_STARTUP:
-        jq.run_once(startup_day_job, when=1, name="vip_startup_day_session")
+    if RUN_ON_STARTUP:
+        jq.run_once(startup_session_job, when=1, name="vip_startup_session")
 
 
 def main() -> None:
@@ -577,8 +555,8 @@ def main() -> None:
         raise RuntimeError("Brak TELEGRAM_TOKEN.")
     masked = f"{TELEGRAM_TOKEN[:12]}...{TELEGRAM_TOKEN[-5:]}" if len(TELEGRAM_TOKEN) > 17 else "INVALID"
     logger.info(
-        "Start PROFIT VIP ODRODZENIE | token=%s | channel=%s | bankroll=%.2f | 1j=%.2f | min_odds=%.2f",
-        masked, CHANNEL_ID, BANKROLL_PLN, UNIT_VALUE_PLN, MIN_COUPON_ODDS,
+        "Start PROFIT VIP ODRODZENIE | token=%s | channel=%s | bankroll=%.2f | min_odds=%.2f",
+        masked, CHANNEL_ID, BANKROLL_PLN, MIN_COUPON_ODDS,
     )
     app = ApplicationBuilder().token(TELEGRAM_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start_cmd))
