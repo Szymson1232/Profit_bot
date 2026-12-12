@@ -118,8 +118,10 @@ def get_warsaw_session_window(session: str) -> Tuple[datetime, datetime, str]:
     now_waw = datetime.now(WARSAW_TZ)
     day_start_waw = now_waw.replace(hour=0, minute=0, second=0, microsecond=0)
     if session == "day":
-        start_waw = now_waw if now_waw > day_start_waw else day_start_waw + timedelta(hours=7)
-        end_waw = day_start_waw + timedelta(days=2, hours=6)
+        start_waw = now_waw
+        end_waw = day_start_waw.replace(hour=23, minute=59, second=59)
+        if end_waw <= start_waw:
+            end_waw = start_waw + timedelta(hours=14)
         label = "SESJA DZIENNA (ODRODZENIE)"
     else:
         if now_waw.hour < 12:
