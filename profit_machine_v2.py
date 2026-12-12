@@ -18,7 +18,7 @@ TELEGRAM_TOKEN: str = os.getenv(
     "TELEGRAM_TOKEN", "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8M"
 ).strip()
 ODDS_API_KEY: str = os.getenv(
-    "ODDS_API_KEY", "947ad3cd3933ce09ef91f5031b0c80f"
+    "ODDS_API_KEY", "1078f6552ddf0321a904123b62f3033d"
 ).strip()
 CHANNEL_ID: str = os.getenv(
     "CHANNEL_ID", "-1004306783026"
