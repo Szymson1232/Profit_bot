@@ -46,7 +46,7 @@ CHAT_ID = (
 ).strip()
 ODDS_API_KEY = (
     os.getenv("ODDS_API_KEY")
-    or "1078f6552ddf0321a904123b62f3033d"
+    or "05a186d250d583866f6e90d45e1086ef"
 ).strip()
 DB_PATH = os.getenv("DB_PATH", "beton_vip.db").strip()
 
