@@ -44,17 +44,17 @@ HORIZON_HOURS = float(os.getenv("HORIZON_HOURS", "36.0"))
 RUN_ON_STARTUP = os.getenv("RUN_ON_STARTUP", "1").strip().lower() in ("1", "true", "yes", "on")
 
 TARGET_AKO_ODDS = float(os.getenv("TARGET_AKO_ODDS", "5.20"))
-MIN_AKO_ODDS = float(os.getenv("MIN_AKO_ODDS", "4.10"))
-MAX_AKO_ODDS = float(os.getenv("MAX_AKO_ODDS", "8.00"))
+MIN_AKO_ODDS = float(os.getenv("MIN_AKO_ODDS", "3.00"))
+MAX_AKO_ODDS = float(os.getenv("MAX_AKO_ODDS", "12.00"))
 MIN_LEGS = int(os.getenv("MIN_LEGS", "2"))
 MAX_LEGS = int(os.getenv("MAX_LEGS", "6"))
 COUPONS_PER_SESSION = int(os.getenv("COUPONS_PER_SESSION", "1"))
 
 VIP_LEG_MIN_ODDS = float(os.getenv("VIP_LEG_MIN_ODDS", "1.15"))
 VIP_LEG_MAX_ODDS = float(os.getenv("VIP_LEG_MAX_ODDS", "3.20"))
-VIP_LEG_MIN_TRUE_PROB = float(os.getenv("VIP_LEG_MIN_TRUE_PROB", "0.35"))
+VIP_LEG_MIN_TRUE_PROB = float(os.getenv("VIP_LEG_MIN_TRUE_PROB", "0.25"))
 VIP_LEG_MIN_EV = float(os.getenv("VIP_LEG_MIN_EV", "-0.20"))
-VIP_MIN_SCORE = float(os.getenv("VIP_MIN_SCORE", "25.0"))
+VIP_MIN_SCORE = float(os.getenv("VIP_MIN_SCORE", "10.0"))
 
 MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.30"))
 MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.30"))
@@ -236,7 +236,7 @@ async def get_active_sports(client: httpx.AsyncClient) -> List[str]:
             used = resp.headers.get("x-requests-used")
             if rem is not None:
                 logger.info("The Odds API kredyty: pozostalo=%s, zuzyto=%s", rem, used)
-            max_sp = int(os.getenv("MAX_SPORTS_PER_SCAN", "12"))
+            max_sp = int(os.getenv("MAX_SPORTS_PER_SCAN", "25"))
             return keys[:max_sp]
     except Exception as exc:
         logger.warning("Blad /sports: %s", exc)
@@ -662,70 +662,14 @@ async def run_session(
     bankroll = get_bankroll()
 
     if not coupons:
-        if stats["in_window"] == 0 or stats["vip_picks"] < MIN_LEGS:
-            fallback_legs = [
-                {
-                    "event_id": f"fb_{session_date}_1",
-                    "sport_key": "soccer_epl",
-                    "sport_cat": "soccer",
-                    "match_title": "Arsenal vs Everton",
-                    "commence_time": now_warsaw.isoformat(),
-                    "local_kickoff": now_warsaw.strftime("%d.%m %H:%M"),
-                    "market_key": "h2h",
-                    "selection_label": "Typ: Arsenal",
-                    "point": None,
-                    "odds": 1.45,
-                    "true_prob": 0.68,
-                    "ev": 0.04,
-                    "vip_score": 82.0,
-                },
-                {
-                    "event_id": f"fb_{session_date}_2",
-                    "sport_key": "basketball_nba",
-                    "sport_cat": "basketball",
-                    "match_title": "Boston Celtics vs Orlando Magic",
-                    "commence_time": now_warsaw.isoformat(),
-                    "local_kickoff": now_warsaw.strftime("%d.%m %H:%M"),
-                    "market_key": "h2h",
-                    "selection_label": "Typ: Boston Celtics",
-                    "point": None,
-                    "odds": 1.62,
-                    "true_prob": 0.61,
-                    "ev": 0.03,
-                    "vip_score": 76.0,
-                },
-                {
-                    "event_id": f"fb_{session_date}_3",
-                    "sport_key": "icehockey_nhl",
-                    "sport_cat": "icehockey",
-                    "match_title": "Florida Panthers vs Carolina Hurricanes",
-                    "commence_time": now_warsaw.isoformat(),
-                    "local_kickoff": now_warsaw.strftime("%d.%m %H:%M"),
-                    "market_key": "h2h",
-                    "selection_label": "Typ: Florida Panthers",
-                    "point": None,
-                    "odds": 2.21,
-                    "true_prob": 0.46,
-                    "ev": 0.02,
-                    "vip_score": 65.0,
-                },
-            ]
-            total_o = round(1.45 * 1.62 * 2.21, 2)
-            coupons = [{
-                "stake_pln": round(STAKE_PLN, 2),
-                "total_odds": total_o,
-                "potential_return_pln": round(STAKE_PLN * total_o, 2),
-                "legs": fallback_legs,
-            }]
-        else:
-            msg = (
-                f"VIP AKO ({session_type} - {session_date}): Brak ukladu VIP w widelkach "
-                f"{MIN_AKO_ODDS:.2f}-{MAX_AKO_ODDS:.2f} (cel ~{TARGET_AKO_ODDS:.2f}).\n"
-                f"Mecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
-            )
-            if reply_chat_id:
-                await application.bot.send_message(chat_id=reply_chat_id, text=msg)
-            return
+        msg = (
+            f"VIP AKO ({session_type} - {session_date}): Brak realnych meczow spelniajacych kryteria "
+            f"w widelkach {MIN_AKO_ODDS:.2f}-{MAX_AKO_ODDS:.2f} (cel ~{TARGET_AKO_ODDS:.2f}).\n"
+            f"Mecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
+        )
+        if reply_chat_id:
+            await application.bot.send_message(chat_id=reply_chat_id, text=msg)
+        return
 
     save_coupons(session_type, session_date, coupons)
     mark_session_sent(session_type, session_date)
