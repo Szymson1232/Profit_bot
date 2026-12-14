@@ -47,7 +47,7 @@ CHAT_ID = (
 ).strip()
 ODDS_API_KEY = (
     os.getenv("ODDS_API_KEY")
-    or "1078f6552ddf0321a904123b62f3033d"
+    or "006b6575578ee0583d98967f156c91f7"
 ).strip()
 DB_PATH = os.getenv("DB_PATH", "tasma_sniper.db").strip()
 
