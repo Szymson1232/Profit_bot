@@ -46,7 +46,7 @@ CHAT_ID = (
 ).strip()
 ODDS_API_KEY = (
     os.getenv("ODDS_API_KEY")
-    or "1078f6552ddf0321a904123b62f3033d"
+    or "066fb6f1256e3765c572e4b7a5f080b9"
 ).strip()
 DB_PATH = os.getenv("DB_PATH", "vip_ako_52.db").strip()
 
