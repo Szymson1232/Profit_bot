@@ -24,7 +24,7 @@ TZ_WARSAW = ZoneInfo("Europe/Warsaw")
 TELEGRAM_TOKEN = (
     os.getenv("TELEGRAM_TOKEN")
     or os.getenv("BOT_TOKEN")
-    or "9258087483:AAG9x_sL222rEU9yn_M_07hwGKWZTgrhD8M"
+    or "9258087483:AAGgWBbAdjQ5MGncRHuTjflWBdPG3aG49_o"
 ).strip()
 CHAT_ID = (
     os.getenv("CHANNEL_ID")
@@ -34,7 +34,7 @@ CHAT_ID = (
 ).strip()
 ODDS_API_KEY = (
     os.getenv("ODDS_API_KEY")
-    or "066fb6f1256e3765c572e4b7a5f080b9"
+    or "955b1fb8ffd4fc8d303caf3110a3dedd"
 ).strip()
 DB_PATH = os.getenv("DB_PATH", "vip_session_37.db").strip()
 
@@ -42,6 +42,7 @@ START_BANKROLL = float(os.getenv("START_BANKROLL", "2000.0"))
 STAKE_PLN = float(os.getenv("STAKE_PLN", "200.0"))
 HORIZON_HOURS = float(os.getenv("HORIZON_HOURS", "36.0"))
 RUN_ON_STARTUP = os.getenv("RUN_ON_STARTUP", "1").strip().lower() in ("1", "true", "yes", "on")
+STRICT_MIN_COUPONS = os.getenv("STRICT_MIN_COUPONS", "0").strip().lower() in ("1", "true", "yes", "on")
 
 MIN_COUPONS_PER_SESSION = int(os.getenv("MIN_COUPONS_PER_SESSION", "3"))
 MAX_COUPONS_PER_SESSION = int(os.getenv("MAX_COUPONS_PER_SESSION", "7"))
@@ -125,19 +126,20 @@ async def get_active_sports(client: httpx.AsyncClient) -> List[str]:
     if raw:
         return [s.strip() for s in raw.split(",") if s.strip()]
     if not ODDS_API_KEY:
+        logger.warning("Brak ODDS_API_KEY")
         return []
     try:
         resp = await client.get("https://api.the-odds-api.com/v4/sports", params={"apiKey": ODDS_API_KEY}, timeout=15.0)
+        rem = resp.headers.get("x-requests-remaining")
+        used = resp.headers.get("x-requests-used")
+        if rem is not None:
+            logger.info("The Odds API kredyty: pozostalo=%s, zuzyto=%s", rem, used)
         if resp.status_code == 200 and isinstance(resp.json(), list):
             keys = [it["key"] for it in resp.json() if it.get("active") and it.get("key")]
             keys.sort(key=lambda k: (0 if k.startswith("soccer_") else 1, k))
-            rem = resp.headers.get("x-requests-remaining")
-            used = resp.headers.get("x-requests-used")
-            if rem is not None:
-                logger.info("The Odds API kredyty: pozostalo=%s, zuzyto=%s", rem, used)
             max_sp = int(os.getenv("MAX_SPORTS_PER_SCAN", "30"))
             return keys[:max_sp]
-        logger.warning("Status /sports: %s", resp.status_code)
+        logger.warning("Status /sports: %s | body=%s", resp.status_code, resp.text[:200])
     except Exception as exc:
         logger.warning("Blad /sports: %s", exc)
     return []
@@ -153,6 +155,7 @@ async def fetch_sport_odds(client: httpx.AsyncClient, sport_key: str) -> List[Di
                 continue
             if resp.status_code == 200 and isinstance(resp.json(), list):
                 return resp.json()
+            logger.warning("The Odds API %s (%s) status=%s | %s", sport_key, markets, resp.status_code, resp.text[:160])
             return []
         except Exception as exc:
             logger.warning("Blad pobierania kursow %s: %s", sport_key, exc)
@@ -284,6 +287,7 @@ async def collect_vip_candidates(session_type: str, session_date: str, force: bo
                 ev_picks = evaluate_event_vip_picks(event_id=event_id, sport_key=sport_key, match_title=match_title, commence_time=commence_str, local_kickoff=local_kickoff, bookmakers=bookmakers)
                 stats["vip_picks"] += len(ev_picks)
                 candidates.extend(ev_picks)
+    logger.info("Statystyki skanu (%s): sports=%s events=%s in_window=%s vip_picks=%s", session_type, stats["sports"], stats["events"], stats["in_window"], stats["vip_picks"])
     candidates.sort(key=lambda p: p["vip_score"], reverse=True)
     return candidates, stats
 
@@ -347,7 +351,9 @@ def build_session_coupons(candidates: List[Dict[str, Any]]) -> List[Dict[str, An
         blocked_events.add(item["event_id"])
         total_odds = round(float(item["odds"]), 2)
         coupons.append({"bet_type": "SOLO", "stake_pln": stake, "total_odds": total_odds, "potential_return_pln": round(stake * total_odds, 2), "legs": [item]})
-    if len(coupons) < MIN_COUPONS_PER_SESSION:
+    if not coupons:
+        return []
+    if STRICT_MIN_COUPONS and len(coupons) < MIN_COUPONS_PER_SESSION:
         return []
     return coupons
 
@@ -389,7 +395,7 @@ async def run_session(session_type: str, application: Application, force: bool =
     coupons = build_session_coupons(candidates)
     bankroll = get_bankroll()
     if not coupons:
-        msg = f"VIP ({session_type} - {session_date}): Brak pelnego zestawu {MIN_COUPONS_PER_SESSION}-{MAX_COUPONS_PER_SESSION} kuponow (SOLO min. {SOLO_MIN_ODDS:.2f}, AKO min. {AKO_MIN_ODDS:.2f}).\nMecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
+        msg = f"VIP ({session_type} - {session_date}): Brak kuponow spelniajacych kryteria (SOLO min. {SOLO_MIN_ODDS:.2f}, AKO min. {AKO_MIN_ODDS:.2f}).\nMecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
         if reply_chat_id:
             await application.bot.send_message(chat_id=reply_chat_id, text=msg)
         return
