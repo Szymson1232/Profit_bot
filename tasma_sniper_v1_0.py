@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""
-VIP AKO x5.2 BOT - Selekcja VIP pod kupony AKO ~5.20 (200 zl -> ~1040 zl) na dzien i noc.
-- Dwa kupony na dobe (lub na żądanie): sesja DZIENNA i NOCNA.
-- Docelowy kurs łączny: ~5.20 (lekki zapas przy ruchach kursów, cel ok. 4.60 - 6.30).
-- Płaska stawka: 200.00 zl na kupon (200 zl -> ~1040 zl przy trafieniu).
-- Selekcja VIP: wysokie true_prob, niska marża rynku, waga na sharp bukmacherów, niski rozrzut kursów,
-  brak piłki nożnej (koszykówka, hokej, futbol amerykański, tenis, baseball, esport itp.).
-- Na starcie kontenera (opcjonalnie RUN_ON_STARTUP=1, domyślnie 1) od razu odpala sesję,
-  żeby nie było martwej ciszy po starcie.
-"""
-
 import logging
 import os
 import sqlite3
@@ -49,30 +38,27 @@ ODDS_API_KEY = (
 ).strip()
 DB_PATH = os.getenv("DB_PATH", "vip_ako_52.db").strip()
 
-# Bankroll i stawkowanie VIP
 START_BANKROLL = float(os.getenv("START_BANKROLL", "2000.0"))
 STAKE_PLN = float(os.getenv("STAKE_PLN", "200.0"))
-HORIZON_HOURS = float(os.getenv("HORIZON_HOURS", "24.0"))
+HORIZON_HOURS = float(os.getenv("HORIZON_HOURS", "36.0"))
 RUN_ON_STARTUP = os.getenv("RUN_ON_STARTUP", "1").strip().lower() in ("1", "true", "yes", "on")
 
-# Parametry AKO ~5.20 (zapas na ruchy kursów)
 TARGET_AKO_ODDS = float(os.getenv("TARGET_AKO_ODDS", "5.20"))
-MIN_AKO_ODDS = float(os.getenv("MIN_AKO_ODDS", "4.30"))
-MAX_AKO_ODDS = float(os.getenv("MAX_AKO_ODDS", "7.20"))
+MIN_AKO_ODDS = float(os.getenv("MIN_AKO_ODDS", "4.10"))
+MAX_AKO_ODDS = float(os.getenv("MAX_AKO_ODDS", "8.00"))
 MIN_LEGS = int(os.getenv("MIN_LEGS", "2"))
-MAX_LEGS = int(os.getenv("MAX_LEGS", "5"))
+MAX_LEGS = int(os.getenv("MAX_LEGS", "6"))
 COUPONS_PER_SESSION = int(os.getenv("COUPONS_PER_SESSION", "1"))
 
-# Filtry selekcji VIP (skalibrowane pod realną ofertę i płynne rynki)
-VIP_LEG_MIN_ODDS = float(os.getenv("VIP_LEG_MIN_ODDS", "1.18"))
-VIP_LEG_MAX_ODDS = float(os.getenv("VIP_LEG_MAX_ODDS", "2.85"))
-VIP_LEG_MIN_TRUE_PROB = float(os.getenv("VIP_LEG_MIN_TRUE_PROB", "0.42"))
-VIP_LEG_MIN_EV = float(os.getenv("VIP_LEG_MIN_EV", "-0.12"))
-VIP_MIN_SCORE = float(os.getenv("VIP_MIN_SCORE", "42.0"))
+VIP_LEG_MIN_ODDS = float(os.getenv("VIP_LEG_MIN_ODDS", "1.15"))
+VIP_LEG_MAX_ODDS = float(os.getenv("VIP_LEG_MAX_ODDS", "3.20"))
+VIP_LEG_MIN_TRUE_PROB = float(os.getenv("VIP_LEG_MIN_TRUE_PROB", "0.35"))
+VIP_LEG_MIN_EV = float(os.getenv("VIP_LEG_MIN_EV", "-0.20"))
+VIP_MIN_SCORE = float(os.getenv("VIP_MIN_SCORE", "25.0"))
 
-MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.20"))
-MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.22"))
-MAX_MARKET_SPREAD = float(os.getenv("MAX_MARKET_SPREAD", "0.75"))
+MAX_H2H_IMPLIED_SUM = float(os.getenv("MAX_H2H_IMPLIED_SUM", "1.30"))
+MAX_MARKET_IMPLIED_SUM = float(os.getenv("MAX_MARKET_IMPLIED_SUM", "1.30"))
+MAX_MARKET_SPREAD = float(os.getenv("MAX_MARKET_SPREAD", "1.20"))
 MIN_BOOKMAKERS = int(os.getenv("MIN_BOOKMAKERS", "1"))
 
 SHARP_BOOKMAKERS = {
@@ -88,9 +74,6 @@ SHARP_BOOKMAKERS = {
     "unibet_eu",
     "unibet_uk",
 }
-
-EXCLUDED_SPORT_PREFIXES = ()
-EXCLUDED_SUBSTRINGS = ()
 
 SPORT_BADGES = {
     "soccer": "PILKA",
@@ -110,19 +93,7 @@ def get_sport_category(sport_key: str) -> str:
 
 
 def is_sport_allowed(sport_key: str) -> bool:
-    sk = sport_key.strip().lower()
-    if not sk:
-        return False
-    if any(sub in sk for sub in EXCLUDED_SUBSTRINGS):
-        return False
-    cat = get_sport_category(sk)
-    if cat in EXCLUDED_SPORT_PREFIXES:
-        return False
-    return True
-
-
-def is_clean_half_line(point: float) -> bool:
-    return round(abs(point) % 1.0, 2) == 0.5
+    return bool(sport_key and sport_key.strip())
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -244,7 +215,7 @@ def get_used_event_ids(
 async def get_active_sports(client: httpx.AsyncClient) -> List[str]:
     raw = os.getenv("ODDS_SPORTS", "").strip()
     if raw:
-        return [s.strip() for s in raw.split(",") if s.strip() and is_sport_allowed(s)]
+        return [s.strip() for s in raw.split(",") if s.strip()]
     if not ODDS_API_KEY:
         return []
     try:
@@ -254,11 +225,14 @@ async def get_active_sports(client: httpx.AsyncClient) -> List[str]:
             timeout=15.0,
         )
         if resp.status_code == 200 and isinstance(resp.json(), list):
-            return [
+            keys = [
                 it["key"]
                 for it in resp.json()
-                if it.get("active") and it.get("key") and is_sport_allowed(it["key"])
+                if it.get("active") and it.get("key")
             ]
+            # Priorytet dla piÅki noÅ¼nej oraz popularnych dyscyplin
+            keys.sort(key=lambda k: (0 if k.startswith("soccer_") else 1, k))
+            return keys[:35]
     except Exception as exc:
         logger.warning("Blad /sports: %s", exc)
     return []
@@ -305,7 +279,7 @@ def compute_vip_metrics(quotes: List[Tuple[str, float]]) -> Tuple[float, float, 
         w_sum += price * w
         w_tot += w
     w_avg = w_sum / w_tot if w_tot > 0 else prices[0]
-    idx = max(0, min(len(prices) - 1, int(len(prices) * 0.42)))
+    idx = max(0, min(len(prices) - 1, int(len(prices) * 0.45)))
     ref_odds = prices[idx]
     spread = max(prices) - min(prices)
     return w_avg, ref_odds, sharp_cnt, spread
@@ -315,12 +289,12 @@ def _score_candidate(
     true_prob: float, ev: float, sharp_cnt: int, bm_cnt: int, spread: float, imp_sum: float
 ) -> float:
     return (
-        (true_prob * 115.0)
-        + (ev * 160.0)
+        (true_prob * 110.0)
+        + (ev * 140.0)
         + (sharp_cnt * 2.0)
         + (bm_cnt * 0.6)
-        - (spread * 35.0)
-        - (max(0.0, imp_sum - 1.0) * 65.0)
+        - (spread * 25.0)
+        - (max(0.0, imp_sum - 1.0) * 50.0)
     )
 
 
@@ -346,17 +320,16 @@ def evaluate_event_vip_picks(
                 price = out.get("price")
                 if not name or not isinstance(price, (int, float)) or price <= 1.01:
                     continue
-                # Dopuszczamy wszystkie opcje rynku h2h (w tym remisy w piłce nożnej/hokeju)
                 h2h_map.setdefault(str(name), []).append((bm_key, float(price)))
 
-    if len(h2h_map) == 2:
+    if len(h2h_map) in (2, 3):
         side_stats: Dict[str, Tuple[float, float, int, float, int]] = {}
         for name, q_list in h2h_map.items():
             if len(q_list) >= MIN_BOOKMAKERS:
                 w_avg, ref_odds, sharp_cnt, spread = compute_vip_metrics(q_list)
                 side_stats[name] = (w_avg, ref_odds, sharp_cnt, spread, len(q_list))
 
-        if len(side_stats) == 2:
+        if len(side_stats) == len(h2h_map):
             imp_sum = sum(1.0 / v[0] for v in side_stats.values())
             if imp_sum <= MAX_H2H_IMPLIED_SUM:
                 for name, (w_avg, ref_odds, sharp_cnt, spread, bm_cnt) in side_stats.items():
@@ -379,7 +352,7 @@ def evaluate_event_vip_picks(
                                 "commence_time": commence_time,
                                 "local_kickoff": local_kickoff,
                                 "market_key": "h2h",
-                                "selection_label": f"VIP Wygrana: {name}",
+                                "selection_label": f"Typ: {name}",
                                 "point": None,
                                 "odds": round(ref_odds, 2),
                                 "true_prob": round(true_prob, 4),
@@ -407,8 +380,6 @@ def evaluate_event_vip_picks(
                     ):
                         continue
                     pt_val = float(point)
-                    if not is_clean_half_line(pt_val):
-                        continue
                     grouped.setdefault((str(name), pt_val), []).append((bm_key, float(price)))
 
         by_point: Dict[float, List[Tuple[str, List[Tuple[str, float]]]]] = {}
@@ -441,9 +412,9 @@ def evaluate_event_vip_picks(
                 ):
                     pt_fmt = f"{pt:+g}" if mkt_key == "spreads" else f"{pt:g}"
                     label = (
-                        f"VIP Handicap: {name} ({pt_fmt})"
+                        f"Handicap: {name} ({pt_fmt})"
                         if mkt_key == "spreads"
-                        else f"VIP {name} {pt_fmt}"
+                        else f"{name} {pt_fmt}"
                     )
                     picks.append(
                         {
@@ -498,7 +469,7 @@ async def collect_vip_candidates(
                 except ValueError:
                     continue
 
-                if commence_dt <= now_utc + timedelta(minutes=5) or commence_dt > now_utc + timedelta(
+                if commence_dt <= now_utc + timedelta(minutes=2) or commence_dt > now_utc + timedelta(
                     hours=HORIZON_HOURS
                 ):
                     continue
@@ -552,7 +523,7 @@ def build_vip_ako_coupons(candidates: List[Dict[str, Any]]) -> List[Dict[str, An
             if len(cur) >= MIN_LEGS and MIN_AKO_ODDS <= odds_now <= MAX_AKO_ODDS:
                 avg_score = sum(x["vip_score"] for x in cur) / len(cur)
                 diff = abs(odds_now - TARGET_AKO_ODDS)
-                metric = avg_score - (diff * 24.0) - (max(0, len(cur) - 3) * 4.0)
+                metric = avg_score - (diff * 20.0) - (max(0, len(cur) - 3) * 3.0)
                 if metric > best_metric:
                     best_metric = metric
                     best_legs = list(cur)
@@ -663,7 +634,7 @@ def format_message(
             )
         lines.append(f" AKO: {cp['total_odds']:.2f} | EWK: {cp['potential_return_pln']:.2f} zl")
         lines.append("")
-    return " + chr(10) + ".join(lines).strip()
+    return chr(10).join(lines).strip()
 
 
 async def run_session(
@@ -689,7 +660,8 @@ async def run_session(
         msg = (
             f"VIP AKO ({session_type} - {session_date}): Brak ukladu VIP w widelkach "
             f"{MIN_AKO_ODDS:.2f}-{MAX_AKO_ODDS:.2f} (cel ~{TARGET_AKO_ODDS:.2f})."
-            f"Mecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
+            + chr(10)
+            + f"Mecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
         )
         if reply_chat_id:
             await application.bot.send_message(chat_id=reply_chat_id, text=msg)
@@ -713,7 +685,7 @@ async def cmd_dzien(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "DAY", context.application, force=True, reply_chat_id=str(update.effective_chat.id)
             )
         except Exception as exc:
-            logger.error("Blad cmd_dzien: %s%s", exc, traceback.format_exc())
+            logger.error("Blad cmd_dzien: %s" + chr(10) + "%s", exc, traceback.format_exc())
             await update.message.reply_text(f"Blad: {exc}")
 
 
@@ -725,7 +697,7 @@ async def cmd_noc(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "NIGHT", context.application, force=True, reply_chat_id=str(update.effective_chat.id)
             )
         except Exception as exc:
-            logger.error("Blad cmd_noc: %s%s", exc, traceback.format_exc())
+            logger.error("Blad cmd_noc: %s" + chr(10) + "%s", exc, traceback.format_exc())
             await update.message.reply_text(f"Blad: {exc}")
 
 
@@ -741,8 +713,11 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ).fetchone()["p"]
     conn.close()
     await update.message.reply_text(
-        f"VIP AKO ~5.20 STATSBankroll: {get_bankroll():.2f} zl | PnL: {pnl:+.2f} zl"
-        f"WON: {won} | LOST: {lost} | PENDING: {pend}"
+        f"VIP AKO ~5.20 STATS"
+        + chr(10)
+        + f"Bankroll: {get_bankroll():.2f} zl | PnL: {pnl:+.2f} zl"
+        + chr(10)
+        + f"WON: {won} | LOST: {lost} | PENDING: {pend}"
     )
 
 
