@@ -43,12 +43,12 @@ STAKE_PLN = float(os.getenv("STAKE_PLN", "200.0"))
 HORIZON_HOURS = float(os.getenv("HORIZON_HOURS", "36.0"))
 RUN_ON_STARTUP = os.getenv("RUN_ON_STARTUP", "1").strip().lower() in ("1", "true", "yes", "on")
 
-TARGET_AKO_ODDS = float(os.getenv("TARGET_AKO_ODDS", "5.20"))
-MIN_AKO_ODDS = float(os.getenv("MIN_AKO_ODDS", "3.00"))
-MAX_AKO_ODDS = float(os.getenv("MAX_AKO_ODDS", "12.00"))
+TARGET_AKO_ODDS = float(os.getenv("TARGET_AKO_ODDS", "5.60"))
+MIN_AKO_ODDS = float(os.getenv("MIN_AKO_ODDS", "5.20"))
+MAX_AKO_ODDS = float(os.getenv("MAX_AKO_ODDS", "15.00"))
 MIN_LEGS = int(os.getenv("MIN_LEGS", "2"))
 MAX_LEGS = int(os.getenv("MAX_LEGS", "6"))
-COUPONS_PER_SESSION = int(os.getenv("COUPONS_PER_SESSION", "1"))
+COUPONS_PER_SESSION = int(os.getenv("COUPONS_PER_SESSION", "2"))
 
 VIP_LEG_MIN_ODDS = float(os.getenv("VIP_LEG_MIN_ODDS", "1.15"))
 VIP_LEG_MAX_ODDS = float(os.getenv("VIP_LEG_MAX_ODDS", "3.20"))
@@ -620,7 +620,7 @@ def save_coupons(session_type: str, session_date: str, coupons: List[Dict[str, A
 def format_message(
     session_type: str, session_date: str, bankroll: float, coupons: List[Dict[str, Any]]
 ) -> str:
-    label = "DZIEN (AKO ~5.20)" if session_type == "DAY" else "NOC (AKO ~5.20)"
+    label = "DZIEN (AKO >= 5.20 | 2x KUPON)" if session_type == "DAY" else "NOC (AKO >= 5.20 | 2x KUPON)"
     lines = [
         f"VIP SELEKCJA | {label}",
         f"Data: {session_date} | Stawka: {STAKE_PLN:.2f} zl | Bankroll: {bankroll:.2f} zl",
@@ -664,7 +664,7 @@ async def run_session(
     if not coupons:
         msg = (
             f"VIP AKO ({session_type} - {session_date}): Brak realnych meczow spelniajacych kryteria "
-            f"w widelkach {MIN_AKO_ODDS:.2f}-{MAX_AKO_ODDS:.2f} (cel ~{TARGET_AKO_ODDS:.2f}).\n"
+            f"z kursem min. {MIN_AKO_ODDS:.2f} (do {COUPONS_PER_SESSION} kuponow na sesje).\n"
             f"Mecze w oknie: {stats['in_window']} | Selekcja VIP: {stats['vip_picks']}."
         )
         if reply_chat_id:
